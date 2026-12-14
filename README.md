@@ -1,4 +1,55 @@
 # P2 — field grading planner
 
-A small web app for planning farm field levelling from public USGS lidar.
-The app itself lands in the first pull request.
+A small web app for planning farm field levelling. Draw a field, load lidar elevation, and get a
+best-fit grading plane with cut and fill volumes, an error band from lidar accuracy, ponding spots,
+flow lines and a 3D rain view. Built in React + TypeScript (Vite). Clean-room: only public data and
+published methods.
+
+## Run it
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests for the maths (vitest)
+npm run build      # static site in dist/ (host on GitHub Pages, Netlify, anywhere)
+npm run build:single   # one self-contained HTML file in dist-single/
+```
+
+Node 20+ is fine. No accounts, keys or paid services.
+
+## What it does
+
+| Feature | How |
+|---|---|
+| Sample field (works offline) | Real USGS 3DEP 1 m lidar (project AR_Eastern_D23, flown Dec 2023 to Feb 2024, QL1), a 780 × 840 m clip near Osceola, Arkansas, averaged to 2 m and bundled in `src/data/sampleDem.ts` |
+| Pick any US field | Leaflet map with USGS National Map imagery (keyless, public domain). Click corners, then the app fetches 3DEP from the USGS ImageServer as a GeoTIFF already projected to the field's UTM zone |
+| All measuring in UTM | Boundaries, areas, slopes and volumes are computed in UTM metres (`src/core/utm.ts`), never in Web Mercator |
+| Lidar date warning | Flight dates and quality level from the USGS 3DEP Elevation Index. Data older than 3 years gets a warning, older than 7 a stronger one |
+| Best-fit plane + ratio | Least-squares plane, then bisection on its height so cut = ratio × fill (default 1.20). Optional fixed slopes |
+| Error band on yardage | Monte Carlo: 24 runs add lidar-like error (RMSE from the quality level; 80% in spatially correlated patches, 20% random), refit and rebalance, report the 5th to 95th percentile of cut, centred on the estimate |
+| Survey CSV import | `x,y,z`, `easting,northing,elevation` or `lat,lon,elev`, optional point id, metres or US feet. Compare with lidar (bias and RMSE, and use it as the error) or build the surface from the points (IDW) |
+| Heat map, relief, contours | Colour ramp with hillshade, marching-squares contours at 3 to 50 cm |
+| Drainage | Priority-flood depression filling (Barnes et al. 2014), D8 flow directions on an epsilon-filled surface, flow accumulation, ponding spots ranked by storage |
+| 3D + rain | three.js terrain (existing or graded), simple head-difference rain/runoff model with infiltration and storm length; mass-conserving |
+| Export | PDF report (jsPDF), cut/fill CSV per cell, GeoJSON boundary with volumes |
+
+## Layout
+
+```
+src/core/      maths, no UI: grid, plane, uncertainty, contours, drainage, rain, survey, utm, lidarDate, threedep, export
+src/ui/        FieldCanvas (2D map + boundary editing), View3D, MapPicker, render
+src/data/      bundled sample DEM
+tests/         vitest unit tests
+```
+
+## Limits (on purpose, small project)
+
+- One plane per field. No multi-plane, soil data, machine-control files or haul costing yet.
+- The rain model is a quick look, not a hydraulic solver.
+- Live 3DEP and imagery need internet and only cover the US. Inside sandboxed embeds (like the hosted demo) network calls and downloads can be blocked; the sample field, survey import and Copy GeoJSON still work.
+- Planning estimates only. Check with a survey before moving dirt.
+
+## Data credits
+
+Elevation: U.S. Geological Survey 3D Elevation Program (public domain).
+Imagery: USGS The National Map (public domain).
