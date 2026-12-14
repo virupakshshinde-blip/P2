@@ -5,6 +5,10 @@ best-fit grading plane with cut and fill volumes, an error band from lidar accur
 flow lines and a 3D rain view. Built in React + TypeScript (Vite). Clean-room: only public data and
 published methods.
 
+## Try it
+
+Live site: https://virupakshshinde-blip.github.io/P2/ (deployed from `main` by GitHub Actions on every push).
+
 ## Run it
 
 ```bash
