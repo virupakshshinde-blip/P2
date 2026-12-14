@@ -33,13 +33,29 @@ function sampleDataset(): { ds: Dataset; boundary: Pt[] } {
 
 const fmt = (v: number) => Math.round(v).toLocaleString('en-US');
 
-function download(name: string, data: Blob | string, type = 'text/plain') {
+// In the hosted demo (a claude.ai artifact) files go through the viewer's `downloads` capability;
+// everywhere else a normal browser download is used.
+type ClaudeHost = { use: (n: string) => Promise<{ save: (r: { filename: string; data: Blob | string }) => Promise<unknown> } | null> };
+async function download(name: string, data: Blob | string, type = 'text/plain'): Promise<string | null> {
+  const host = (window as unknown as { claude?: ClaudeHost }).claude;
+  if (host?.use) {
+    const dl = await host.use('downloads').catch(() => null);
+    if (!dl) return 'Downloads are not available in this view. Use Copy GeoJSON, or run the app locally.';
+    try {
+      await dl.save({ filename: name.replace(/\.geojson$/, '.json'), data });
+      return null;
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      return code === 'declined' ? null : `Download failed (${code ?? 'unknown'}).`;
+    }
+  }
   const blob = typeof data === 'string' ? new Blob([data], { type }) : data;
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
+  const el = document.createElement('a');
+  el.href = url; el.download = name;
+  document.body.appendChild(el); el.click(); el.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return null;
 }
 
 export default function App() {
@@ -272,7 +288,6 @@ export default function App() {
                 const rows = ['id,easting,northing,elevation'];
                 let id = 1;
                 for (let x = 769130; x < 769820; x += 60) for (let y = 3954600; y < 3955330; y += 60) { const z = sample(s.ds.g, x, y) - 0.04 + r(); rows.push(`${id++},${x},${y},${z.toFixed(3)}`); }
-                download('sample-survey.csv', rows.join('\n'), 'text/csv');
                 const f = new File([rows.join('\n')], 'sample-survey.csv');
                 if (ds.source === 'sample') onSurveyFile(f, false);
               }}>Try a sample survey</button>
@@ -293,13 +308,13 @@ export default function App() {
           <details>
             <summary>Export</summary>
             <div className="stack-v">
-              <button disabled={!summary} onClick={async () => summary && download('p2-report.pdf', await pdfReport(summary, canvasRef.current?.toDataURL('image/png') ?? null))}>PDF report</button>
+              <button disabled={!summary} onClick={async () => { if (summary) { const e = await download('p2-report.pdf', await pdfReport(summary, canvasRef.current?.toDataURL('image/png') ?? null)); if (e) setMsg(e); } }}>PDF report</button>
               <div className="row">
-                <button disabled={!mask} onClick={() => mask && download('p2-cutfill.csv', gridCsv(g, mask, design?.plane ?? null, ds.epsg), 'text/csv')}>Cut/fill CSV</button>
-                <button disabled={!closed} onClick={() => download('p2-field.geojson', boundaryGeoJson(boundary, toLonLat, summary), 'application/geo+json')}>GeoJSON</button>
+                <button disabled={!mask} onClick={async () => { if (mask) { const e = await download('p2-cutfill.csv', gridCsv(g, mask, design?.plane ?? null, ds.epsg), 'text/csv'); if (e) setMsg(e); } }}>Cut/fill CSV</button>
+                <button disabled={!closed} onClick={async () => { const e = await download('p2-field.geojson', boundaryGeoJson(boundary, toLonLat, summary), 'application/geo+json'); if (e) setMsg(e); }}>GeoJSON</button>
               </div>
               <button disabled={!closed} onClick={async () => { try { await navigator.clipboard.writeText(boundaryGeoJson(boundary, toLonLat, summary)); setMsg('GeoJSON copied.'); } catch { setMsg('Copy was blocked by the browser.'); } }}>Copy GeoJSON</button>
-              <p className="muted small">If downloads are blocked (some embedded viewers), use Copy, or run the app locally.</p>
+              <p className="muted small">In the hosted demo you confirm each download. GeoJSON saves as .json there.</p>
             </div>
           </details>
         </aside>
