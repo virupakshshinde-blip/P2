@@ -5,7 +5,7 @@ import proj4 from 'proj4';
 import { fromUrl } from 'geotiff';
 import type { Grid } from './grid';
 import type { LidarInfo } from './lidarDate';
-import { fetchThreeDep } from './threedep';
+import { fetchThreeDep, THREEDEP_URL } from './threedep';
 import { fetchLidarInfo } from './lidarDate';
 import { utmToLonLat } from './utm';
 
@@ -178,3 +178,28 @@ export async function loadElevation(lon: number, lat: number, x0: number, y0: nu
 }
 
 export const SOURCE_LABEL: Record<SourceId, string> = { '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', global: 'worldwide terrain (not lidar)' };
+
+/**
+ * Ground height (m) at one point, for pins and the readout when the lidar layer is off:
+ * 3DEP lidar in the US, else the worldwide terrain tiles. NaN if neither answers.
+ */
+export async function pointElevation(lat: number, lon: number): Promise<{ z: number; lidar: boolean }> {
+  if (inConus(lon, lat) || inUsOther(lon, lat)) {
+    try {
+      const q = new URLSearchParams({
+        geometry: JSON.stringify({ x: lon, y: lat, spatialReference: { wkid: 4326 } }), geometryType: 'esriGeometryPoint',
+        returnGeometry: 'false', returnCatalogItems: 'false', f: 'json',
+      });
+      const r = await fetch(`${THREEDEP_URL.replace(/exportImage$/, 'identify')}?${q}`);
+      const v = parseFloat((await r.json()).value);
+      if (Number.isFinite(v) && v > -1000) return { z: v, lidar: true };
+    } catch { /* fall through to terrain tiles */ }
+  }
+  const z = 14, n = 2 ** z;
+  const fx = ((lon + 180) / 360) * n, fy = ((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * n;
+  try {
+    const px = await tilePixels(z, Math.floor(fx), Math.floor(fy));
+    const i = Math.min(255, Math.floor((fx % 1) * 256)), j = Math.min(255, Math.floor((fy % 1) * 256)), k = (j * 256 + i) * 4;
+    return { z: px[k] * 256 + px[k + 1] + px[k + 2] / 256 - 32768, lidar: false };
+  } catch { return { z: NaN, lidar: false }; }
+}

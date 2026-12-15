@@ -69,8 +69,8 @@ export interface Levee {
  * at one level). Traced on the smoothed surface inside the field, skipping ground steeper than `maxSlope`
  * (ditch banks, roads); pieces shorter than `minLength` are dropped.
  */
-export function contourLevees(g: Grid, surf: Float32Array, mask: Uint8Array, drop: number, minLength = 30, maxSlope = 0.01): Levee[] {
-  const s = smooth(Float32Array.from(surf, (v, k) => (mask[k] ? v : NaN)), g.w, g.h, 3);
+export function contourLevees(g: Grid, surf: Float32Array, mask: Uint8Array, drop: number, minLength = 30, maxSlope = 0.05): Levee[] {
+  const s = smooth(Float32Array.from(surf, (v, k) => (mask[k] ? v : NaN)), g.w, g.h, Math.max(3, Math.round(8 / g.cell)));
   // ditch banks, roads and field edges are too steep for a paddy: leave them out so levees stop there
   const flat = new Uint8Array(mask.length);
   for (let j = 1; j < g.h - 1; j++)
