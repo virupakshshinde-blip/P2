@@ -179,27 +179,33 @@ export async function loadElevation(lon: number, lat: number, x0: number, y0: nu
 
 export const SOURCE_LABEL: Record<SourceId, string> = { '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', global: 'worldwide terrain (not lidar)' };
 
+const tileMemo = new Map<string, Promise<Uint8ClampedArray>>();
+function terrainAt(lat: number, lon: number): Promise<number> {
+  const z = 14, n = 2 ** z;
+  const fx = ((lon + 180) / 360) * n, fy = latToY(lat, z) / 256;
+  const key = `${Math.floor(fx)}/${Math.floor(fy)}`;
+  let t = tileMemo.get(key);
+  if (!t) { t = tilePixels(z, Math.floor(fx), Math.floor(fy)); tileMemo.set(key, t); t.catch(() => tileMemo.delete(key)); }
+  return t.then((px) => {
+    const i = Math.min(255, Math.floor((fx % 1) * 256)), j = Math.min(255, Math.floor((fy % 1) * 256)), k = (j * 256 + i) * 4;
+    return terrariumHeight(px[k], px[k + 1], px[k + 2]);
+  });
+}
+
 /**
  * Ground height (m) at one point, for pins and the readout when the lidar layer is off:
- * 3DEP lidar in the US, else the worldwide terrain tiles. NaN if neither answers.
+ * 3DEP lidar in the US if the USGS server answers within a few seconds, else the worldwide terrain tiles.
  */
-export async function pointElevation(lat: number, lon: number): Promise<{ z: number; lidar: boolean }> {
-  if (inConus(lon, lat) || inUsOther(lon, lat)) {
+export async function pointElevation(lat: number, lon: number, tryLidar = true): Promise<{ z: number; lidar: boolean }> {
+  const terrain = terrainAt(lat, lon).catch(() => NaN);
+  if (tryLidar && (inConus(lon, lat) || inUsOther(lon, lat))) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 4000);
     try {
-      const q = new URLSearchParams({
-        geometry: JSON.stringify({ x: lon, y: lat, spatialReference: { wkid: 4326 } }), geometryType: 'esriGeometryPoint',
-        returnGeometry: 'false', returnCatalogItems: 'false', f: 'json',
-      });
-      const r = await fetch(`${THREEDEP_URL.replace(/exportImage$/, 'identify')}?${q}`);
+      const q = new URLSearchParams({ geometry: JSON.stringify({ x: lon, y: lat, spatialReference: { wkid: 4326 } }), geometryType: 'esriGeometryPoint', returnGeometry: 'false', returnCatalogItems: 'false', f: 'json' });
+      const r = await fetch(`${THREEDEP_URL.replace(/exportImage$/, 'identify')}?${q}`, { signal: ctl.signal });
       const v = parseFloat((await r.json()).value);
       if (Number.isFinite(v) && v > -1000) return { z: v, lidar: true };
-    } catch { /* fall through to terrain tiles */ }
+    } catch { /* slow or no answer: use the terrain tiles */ } finally { clearTimeout(timer); }
   }
-  const z = 14, n = 2 ** z;
-  const fx = ((lon + 180) / 360) * n, fy = ((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * n;
-  try {
-    const px = await tilePixels(z, Math.floor(fx), Math.floor(fy));
-    const i = Math.min(255, Math.floor((fx % 1) * 256)), j = Math.min(255, Math.floor((fy % 1) * 256)), k = (j * 256 + i) * 4;
-    return { z: px[k] * 256 + px[k + 1] + px[k + 2] / 256 - 32768, lidar: false };
-  } catch { return { z: NaN, lidar: false }; }
+  return { z: await terrain, lidar: false };
 }
