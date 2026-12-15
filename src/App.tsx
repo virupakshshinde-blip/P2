@@ -21,6 +21,7 @@ import { cutSheetPdf } from './core/report';
 import { contourLevees, leveesGeoJson, leveesKml } from './core/levees';
 import { profile, profileStats, ProfilePoint } from './core/profile';
 import { valleyDam, ringPit } from './core/pond';
+import { tileLayout, tileCost, tileGeoJson, EXAMPLE_PRICE_PER_FT, PIPE_SIZES_IN } from './core/tile';
 import { SAMPLE_DEM } from './data/sampleDem';
 import { MapView, DrawMode, Basemap, geocode } from './ui/MapView';
 import { View3D } from './ui/View3D';
@@ -149,10 +150,18 @@ export default function App() {
   const [damTop, setDamTop] = useState(10 * 0.3048);
   const [damSlope, setDamSlope] = useState(3);
   const [freeboard, setFreeboard] = useState(1 * 0.3048);
+  const [tileMain, setTileMain] = useState<Pt[]>([]);
+  const [tileSpacing, setTileSpacing] = useState(60 * 0.3048);
+  const [tileDepth, setTileDepth] = useState(3 * 0.3048);
+  const [tileGrade, setTileGrade] = useState(0.1); // %
+  const [tileDc, setTileDc] = useState(9.5); // mm/day (3/8 in/day)
+  const [tileLat, setTileLat] = useState(4); // inches
+  const [tileInstall, setTileInstall] = useState(0.9); // per ft
+  const [tilePrices, setTilePrices] = useState<Record<number, number>>({ ...EXAMPLE_PRICE_PER_FT });
   const { g } = ds;
 
   // soil belongs to a field: forget it when a different field is loaded
-  useEffect(() => { setSoil(null); setSoilClass(''); setProfileLine([]); setPondLine([]); }, [ds]);
+  useEffect(() => { setSoil(null); setSoilClass(''); setProfileLine([]); setPondLine([]); setTileMain([]); }, [ds]);
 
   const shade = useMemo(() => hillshade(g), [g]);
   const closed = boundary.length >= 3 && mode !== 'boundary';
@@ -199,6 +208,12 @@ export default function App() {
     if (pondType === 'ring' && pondLine.length >= 3) return { kind: 'ring' as const, r: ringPit(g, pondLine, pitDig, { topWidth: damTop, sideSlope: damSlope }, freeboard, ratio) };
     return null;
   }, [pondType, pondLine, g, damHeight, damTop, damSlope, freeboard, pitDig, ratio]);
+  const tile = useMemo(() => {
+    if (!closed || tileMain.length < 2) return null;
+    return tileLayout(g, boundary, tileMain, { spacing: tileSpacing, depth: tileDepth, minGrade: tileGrade / 100, dcMmDay: tileDc, n: 0.015, lateralMm: tileLat * 25.4 });
+  }, [closed, g, boundary, tileMain, tileSpacing, tileDepth, tileGrade, tileDc, tileLat]);
+  const tileMoney = useMemo(() => (tile ? tileCost(tile, tilePrices, tileInstall) : null), [tile, tilePrices, tileInstall]);
+  const tileTotalLen = tile ? [...tile.lengthBySize.values()].reduce((a, b) => a + b, 0) : 0;
   const pondWater = useMemo(() => {
     if (!pond) return null;
     if (pond.kind === 'valley') return pond.r.water;
@@ -417,6 +432,7 @@ export default function App() {
     if (haulText) notes.push(['Haul', haulText]);
     if (pond) notes.push(['Pond', pond.kind === 'valley' ? `Valley dam ${U.dist(pond.r.damLength)} long holds ${acft(pond.r.storage)} at ${U.elev(pond.r.level)}${pond.r.spillsAroundEnd ? ' (spills round the end first)' : ''}; ${U.vol(pond.r.damFill)} ${U.volUnit} of fill` : `Ring reservoir holds ${acft(pond.r.storage)}; ${U.vol(pond.r.dug)} ${U.volUnit} dug`]);
     if (leveeOn && levees.length) notes.push(['Rice levees', `${levees.length} levees at ${U.depth(leveeDrop)} drop, ${U.dist(leveeLen)} in all`]);
+    if (tile && tileMoney) notes.push(['Tile drainage', `${U.dist(tileTotalLen)} of pipe (${[...tile.lengthBySize].sort((a, b) => a[0] - b[0]).map(([sz, m]) => `${sz}" ${U.dist(m)}`).join(', ')}), about ${money(tileMoney.total)}; outlet invert ${U.elev(tile.outletInvert)}, peak ${(tile.peakFlow * 35.3147).toFixed(2)} cfs`]);
     notes.push(['Ponding today', `${drainage.ponds.length} low spots deeper than 3 cm, ${U.vol(pondVol)} ${U.volUnit} of storage before they spill`]);
     const blob = await cutSheetPdf({
       fieldName: projectName || ds.name, location: centreLL ? `${centreLL[1].toFixed(5)}, ${centreLL[0].toFixed(5)}` : '', epsg: ds.epsg, units: U, ratio, balance,
@@ -498,6 +514,7 @@ export default function App() {
                 segs={segs} drainage={drainage} showFlow={showFlow} boundary={boundary} sectionLines={sectionLines} sectionEdges={edges}
                 stakes={stakeInfo?.stakes ?? []} stakeSpacing={stakeSpacing} showStakes={showStakes} surveyPts={survey} units={U} mode={mode}
                 levees={levees} pondLine={pondLine} pondRing={pondType === 'ring'} pondWater={pondWater} onPondLine={(l) => { setPondLine(l); setMode('none'); }}
+                tileMain={tileMain} tileRuns={tile?.runs ?? []} tileOutlet={tile?.outlet ?? null} onTileMain={(l) => { setTileMain(l); setMode('none'); }}
                 profileLine={profileLine} onProfileLine={(l) => { setProfileLine(l); setMode('none'); }}
                 onBoundary={setBoundary} onSectionLines={setSectionLines} readout={readout} fitKey={ds.key} basemap={basemap} opacity={opacity}
                 ponds={bigPonds.slice(0, 8)} goto={goto}
@@ -650,6 +667,44 @@ export default function App() {
               <p className="muted small">{pondType === 'valley' ? 'The dam is raised into the lidar surface and the surface is flooded, so the pool stops where water would really spill: over the crest, or round the end of the dam if the bank there is lower. Put the spillway at the lower end.' : 'The inside is dug out and the spoil builds the bank, so the bank height balances with the digging.'}</p>
             </div>
           ), pond ? acft(pond.r.storage) : '')}
+
+          {P('tile', 'Tile drainage', (
+            <div className="stack-v">
+              <div className="row wrap">
+                {mode === 'tile' ? <button className="primary" onClick={() => setMode('none')}>Cancel drawing</button> : <button disabled={!closed} onClick={() => { setTileMain([]); setMode('tile'); }}>Draw the main</button>}
+                {tileMain.length > 0 && <button onClick={() => setTileMain([])}>Clear</button>}
+              </div>
+              <div className="row wrap">
+                <label>Lateral spacing <input type="number" min={5} step={5} value={+(U.sys === 'us' ? tileSpacing / 0.3048 : tileSpacing).toFixed(0)} onChange={(e) => setTileSpacing(U.toMetres(Math.max(5, +e.target.value || 60)))} /> {U.distUnit}</label>
+                <label>Depth <input type="number" min={1} step={0.5} value={+(U.sys === 'us' ? tileDepth / 0.3048 : tileDepth).toFixed(1)} onChange={(e) => setTileDepth(U.toMetres(Math.max(0.3, +e.target.value || 3)))} /> {U.distUnit}</label>
+                <label>Min grade <input type="number" min={0.05} step={0.05} value={tileGrade} onChange={(e) => setTileGrade(Math.max(0.02, +e.target.value || 0.1))} /> %</label>
+                <label>Drainage coefficient <select value={tileDc} onChange={(e) => setTileDc(+e.target.value)}>
+                  {[[6.4, '1/4 in/day (6 mm)'], [9.5, '3/8 in/day (10 mm)'], [12.7, '1/2 in/day (13 mm)'], [19, '3/4 in/day (19 mm)'], [25.4, '1 in/day (25 mm)']].map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                </select></label>
+                <label>Laterals <select value={tileLat} onChange={(e) => setTileLat(+e.target.value)}>{[3, 4, 5, 6].map((v) => <option key={v} value={v}>{v}"</option>)}</select></label>
+                <label>Install {currency}<input type="number" min={0} step={0.1} value={tileInstall} onChange={(e) => setTileInstall(Math.max(0, +e.target.value))} />/ft</label>
+              </div>
+              {!closed && <p className="small warn">Draw or load a field first.</p>}
+              {tile && tileMoney && (
+                <>
+                  <table className="mini"><tbody>
+                    <tr><th>Pipe</th><td><b>{U.dist(tileTotalLen)}</b> · {tile.runs.filter((r) => r.kind === 'lateral').length} laterals draining {U.area(tile.drainedArea)} {U.areaUnit}</td></tr>
+                    {[...tile.lengthBySize].sort((a, b) => a[0] - b[0]).map(([sz, m]) => (
+                      <tr key={sz}><th>{sz}"</th><td>{U.dist(m)} · {currency}<input className="price" type="number" min={0} step={0.1} value={tilePrices[sz] ?? 0} onChange={(e) => setTilePrices({ ...tilePrices, [sz]: Math.max(0, +e.target.value) })} />/ft</td></tr>
+                    ))}
+                    <tr><th>Cost</th><td><b>{money(tileMoney.total)}</b> ({money(tileMoney.pipe)} pipe + {money(tileMoney.install)} install)</td></tr>
+                    <tr><th>Outlet</th><td>invert {U.elev(tile.outletInvert)}, {U.depth(Math.max(0, sample(g, tile.outlet[0], tile.outlet[1]) - tile.outletInvert))} below ground · peak {U.sys === 'us' ? `${(tile.peakFlow * 35.3147).toFixed(2)} cfs` : `${(tile.peakFlow * 1000).toFixed(1)} L/s`}</td></tr>
+                    <tr><th>Deepest cut</th><td>{U.depth(Math.max(...tile.runs.map((r) => r.maxCover)))}{Math.max(...tile.runs.map((r) => r.maxCover)) > tileDepth * 2 ? <span className="warn"> · deep because the ground is too flat for the minimum grade; split the field with a second main or find a lower outlet</span> : ''}</td></tr>
+                  </tbody></table>
+                  <div className="row wrap">
+                    <button onClick={() => save('p2-tile.geojson', tileGeoJson(tile, toLonLat), 'application/geo+json')}>Tile GeoJSON</button>
+                  </div>
+                </>
+              )}
+              <p className="muted small">Draw the main from the top of the field to the outlet; laterals run square to it on both sides out to the field edge. Pipes sit at the set depth but never flatter than the minimum grade, and the main is sized for the drained area with Manning's equation (n 0.015, corrugated plastic). Prices are examples only: type in your contractor's. Laid on today's ground, so redo it after grading.</p>
+              <p className="muted small">Sizes: {PIPE_SIZES_IN.join('", ')}".</p>
+            </div>
+          ), tile && tileMoney ? money(tileMoney.total) : '')}
 
           {P('soilhaul', 'Soil and haul cost', (
             <div className="stack-v">

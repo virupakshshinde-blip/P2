@@ -458,3 +458,41 @@ describe('pond design', () => {
     }
   });
 });
+
+// ---- tile drainage ----
+import { tileLayout, pipeCapacity, sizeFor, tileCost, EXAMPLE_PRICE_PER_FT } from '../src/core/tile';
+
+describe('tile drainage', () => {
+  // 200 m square field falling 0.1% to the south; main runs north to south down the middle
+  const g = makeGrid(100, 100, (x, y) => 10 + 0.001 * (y + 200), 2);
+  const field: [number, number][] = [[0, 0], [200, 0], [200, -200], [0, -200]];
+  const spec = { spacing: 20, depth: 1, minGrade: 0.001, dcMmDay: 9.5, n: 0.015, lateralMm: 100 };
+  it('lays laterals both sides of the main to the field edge', () => {
+    const lay = tileLayout(g, field, [[100, -2], [100, -198]], spec)!;
+    const lats = lay.runs.filter((r) => r.kind === 'lateral');
+    expect(lats.length).toBe(20); // 10 stations x 2 sides
+    for (const l of lats) expect(l.length).toBeCloseTo(99, 0);
+    expect(lay.drainedArea).toBeCloseTo(20 * 99 * 20, -2);
+    // outlet at the low (south) end, pipe falling all the way
+    expect(lay.outlet[1]).toBeCloseTo(-198, 6);
+    const mains = lay.runs.filter((r) => r.kind === 'main');
+    for (const r of mains) expect(r.invertEnd).toBeLessThan(r.invertStart);
+    // main grows as it collects laterals
+    expect(Math.max(...mains.map((r) => r.sizeIn))).toBeGreaterThanOrEqual(mains[0].sizeIn);
+    expect(lay.peakFlow).toBeCloseTo(lay.drainedArea * 9.5 / 1000 / 86400, 9);
+  });
+  it('lays laterals the same whichever end the main is drawn from', () => {
+    const a = tileLayout(g, field, [[100, -2], [100, -198]], spec)!, b = tileLayout(g, field, [[100, -198], [100, -2]], spec)!;
+    expect(b.outlet).toEqual(a.outlet);
+    expect(b.runs.filter((r) => r.kind === 'lateral').length).toBe(20);
+  });
+  it('sizes pipes with Manning and costs them', () => {
+    expect(pipeCapacity(0.1016, 0.001, 0.015)).toBeCloseTo((0.312 / 0.015) * 0.1016 ** (8 / 3) * Math.sqrt(0.001), 9);
+    expect(sizeFor(0.001, 0.001, 0.015)).toBe(4);
+    expect(sizeFor(0.05, 0.001, 0.015)).toBeGreaterThan(6);
+    const lay = tileLayout(g, field, [[100, -2], [100, -198]], spec)!;
+    const c = tileCost(lay, EXAMPLE_PRICE_PER_FT, 0.5);
+    expect(c.total).toBeCloseTo(c.pipe + c.install, 6);
+    expect(c.pipe).toBeGreaterThan(0);
+  });
+});

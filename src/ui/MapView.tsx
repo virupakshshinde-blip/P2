@@ -11,7 +11,7 @@ import type { Levee } from '../core/levees';
 import { lonLatToUtm, utmToLonLat } from '../core/utm';
 import { renderImage, RenderInput } from './render';
 
-export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile' | 'pond';
+export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile' | 'pond' | 'tile';
 export type Basemap = 'esri' | 'usgs' | 'none';
 
 const BASEMAPS: Record<Exclude<Basemap, 'none'>, { url: string; attribution: string; maxNative: number }> = {
@@ -58,9 +58,16 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   onPondLine: (l: Pt[]) => void;
   profileLine: Pt[];
   onProfileLine: (l: Pt[]) => void;
+  tileMain: Pt[];
+  tileRuns: { kind: 'main' | 'lateral'; pts: Pt[]; sizeIn: number }[];
+  tileOutlet: Pt | null;
+  onTileMain: (l: Pt[]) => void;
   /** Move the map here (lat, lon); key changes trigger the move. */
   goto: { lat: number; lon: number; z: number; key: number } | null;
 }
+
+/** Main colour by nominal size (inches). */
+const TILE_COLOURS: Record<number, string> = { 4: '#1a6dff', 5: '#1a6dff', 6: '#2ad17a', 8: '#ffd400', 10: '#ff9a1a', 12: '#ff4d1a', 15: '#e0115f', 18: '#b100e8', 24: '#6a00ff', 30: '#222' };
 
 /** Map workspace: satellite imagery with the elevation analysis drawn on top, plus drawing tools. */
 export function MapView(p: MapViewProps) {
@@ -80,6 +87,7 @@ export function MapView(p: MapViewProps) {
     if (q.mode === 'sections') q.onSectionLines([...q.sectionLines, d]);
     else if (q.mode === 'profile') q.onProfileLine(d);
     else if (q.mode === 'pond') q.onPondLine(d);
+    else if (q.mode === 'tile') q.onTileMain(d);
   };
 
   const toLL = (q: Pt): L.LatLngTuple => { const [lon, lat] = utmToLonLat(q[0], q[1], p.zone); return [lat, lon]; };
@@ -124,10 +132,10 @@ export function MapView(p: MapViewProps) {
     m.on('click', (e: L.LeafletMouseEvent) => {
       const q = live.current, pt = toUtm(e.latlng);
       if (q.mode === 'boundary') q.onBoundary([...q.boundary, pt]);
-      else if (q.mode === 'sections' || q.mode === 'profile' || q.mode === 'pond') setDraft((d) => [...d, pt]);
+      else if (q.mode === 'sections' || q.mode === 'profile' || q.mode === 'pond' || q.mode === 'tile') setDraft((d) => [...d, pt]);
     });
     m.on('dblclick', () => {
-      if (live.current.mode !== 'sections' && live.current.mode !== 'profile' && live.current.mode !== 'pond') return;
+      if (live.current.mode !== 'sections' && live.current.mode !== 'profile' && live.current.mode !== 'pond' && live.current.mode !== 'tile') return;
       setDraft((d) => { if (d.length >= 2) finishLine(d); return []; });
     });
     return () => { m.remove(); map.current = null; };
@@ -261,6 +269,12 @@ export function MapView(p: MapViewProps) {
       const pts = p.pondLine.map(toLL);
       (p.pondRing ? L.polygon(pts, { color: '#7a4a1f', weight: 5, fill: false, interactive: false }) : L.polyline(pts, { color: '#7a4a1f', weight: 6, interactive: false })).addTo(v);
     }
+    if (p.tileRuns.length) {
+      for (const r of p.tileRuns) if (r.kind === 'lateral') L.polyline(r.pts.map(toLL), { color: '#7fe3ff', weight: 1.5, opacity: 0.9, interactive: false }).addTo(v);
+      for (const r of p.tileRuns)
+        if (r.kind === 'main') L.polyline(r.pts.map(toLL), { color: TILE_COLOURS[r.sizeIn] ?? '#ff3df0', weight: 3 + Math.min(5, r.sizeIn / 4), interactive: false }).bindTooltip(`${r.sizeIn}" main`).addTo(v);
+    } else if (p.tileMain.length >= 2) L.polyline(p.tileMain.map(toLL), { color: '#1a6dff', weight: 4, interactive: false }).addTo(v);
+    if (p.tileOutlet) L.marker(toLL(p.tileOutlet), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'Out', iconSize: [28, 16] }) }).addTo(v);
     if (p.profileLine.length >= 2) {
       L.polyline(p.profileLine.map(toLL), { color: '#00e0ff', weight: 3, interactive: false }).addTo(v);
       L.marker(toLL(p.profileLine[0]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'A', iconSize: [16, 16] }) }).addTo(v);
@@ -273,7 +287,7 @@ export function MapView(p: MapViewProps) {
         const x = p.g.x0 + (pd.ci + 0.5) * p.g.cell, y = p.g.yTop - (pd.cj + 0.5) * p.g.cell;
         L.marker(toLL([x, y]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: `P${n + 1}`, iconSize: [26, 16] }) }).addTo(v);
       });
-  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing]);
+  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing, p.tileMain, p.tileRuns, p.tileOutlet]);
 
   // stake labels, only when there is room to read them
   useEffect(() => {
@@ -303,9 +317,10 @@ export function MapView(p: MapViewProps) {
     <div className="mapview">
       <div ref={el} className="mapview-map" aria-label="Field map. Draw tools add points where you click." />
       {hover && <div className="readout">{hover}</div>}
-      {(p.mode === 'sections' || p.mode === 'profile' || p.mode === 'pond') && (
+      {(p.mode === 'sections' || p.mode === 'profile' || p.mode === 'pond' || p.mode === 'tile') && (
         <div className="draw-hint">
           {p.mode === 'sections' ? 'Click points along a split line (it runs on to the field edge), double-click or press Finish line.'
+            : p.mode === 'tile' ? 'Click along the tile main, from the top of the field down to the outlet, then Finish line.'
             : p.mode === 'pond' ? (p.pondRing ? 'Click the corners of the reservoir, then Finish line.' : 'Click along the dam, across the draw from bank to bank, then Finish line.')
             : 'Click points along the profile line, double-click or press Finish line.'}
           {draft.length >= 2 && <button className="primary" onClick={() => { finishLine(draft); setDraft([]); }}>Finish line</button>}

@@ -122,3 +122,4 @@ hr{border:0;border-top:1px solid var(--line);margin:4px 0}
 .profile{margin-top:8px;background:var(--panel);border-radius:10px;padding:8px 10px}
 .profile-chart{width:100%;height:auto;color:var(--ink)}
 aside>*{flex-shrink:0}
+.mini input.price{width:4.2em;padding:1px 3px;margin:0 2px}
