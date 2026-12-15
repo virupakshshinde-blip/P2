@@ -84,32 +84,3 @@ export function boundaryGeoJson(poly: Pt[], toLonLat: (p: Pt) => Pt, s: Summary 
   }
   return JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [ring] } }] }, null, 2);
 }
-
-export async function pdfReport(s: Summary, mapPng: string | null): Promise<Blob> {
-  const { jsPDF } = await import('jspdf');
-  const doc = new jsPDF({ unit: 'mm', format: 'letter' });
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
-  doc.text('P2 earthwork report', 15, 20);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(`Generated ${new Date().toLocaleString()}. Planning estimate only; verify with a survey before grading.`, 15, 26);
-  let y = 36;
-  doc.setFontSize(10.5);
-  for (const [k, v] of summaryLines(s)) {
-    doc.setFont('helvetica', 'bold');
-    doc.text(k, 15, y);
-    doc.setFont('helvetica', 'normal');
-    const wrapped = doc.splitTextToSize(v, 125);
-    doc.text(wrapped, 62, y);
-    y += 6 * wrapped.length;
-  }
-  if (mapPng && y < 220) {
-    const props = doc.getImageProperties(mapPng);
-    const wmm = 185, hmm = Math.min(150, 262 - (y + 4), (wmm * props.height) / props.width);
-    doc.addImage(mapPng, 'PNG', 15, y + 4, (hmm * props.width) / props.height, hmm);
-  }
-  doc.setFontSize(8);
-  doc.text('Elevation: USGS 3DEP (public domain). Imagery: USGS The National Map. Cut/fill: least-squares plane(s) balanced to the target ratio.', 15, 270);
-  return doc.output('blob');
-}

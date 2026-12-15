@@ -38,6 +38,8 @@ export interface ZonedDesign {
   work: Earthwork;
   /** Largest height jump (m) between neighbouring cells in different zones. */
   maxStep: number;
+  /** Earthwork and area for each zone. */
+  perZone: Earthwork[];
 }
 
 /** Earthwork for a design surface (z per cell) shifted by `offset`. */
@@ -60,7 +62,7 @@ export function earthworkSurface(g: Grid, mask: Uint8Array, surf: Float32Array, 
  */
 export function designZones(
   g: Grid, mask: Uint8Array, zone: Int8Array, n: number, ratio: number,
-  fixed: { sx: number; sy: number } | null = null, iters = 40,
+  fixed: { sx: number; sy: number } | null = null, iters = 40, balance: 'field' | 'section' = 'field',
 ): ZonedDesign {
   const planes: Plane[] = [];
   for (let z = 0; z < n; z++) {
@@ -78,14 +80,25 @@ export function designZones(
       const [x, y] = cellCenter(g, i, j);
       raw[k] = planeAt(planes[zone[k]], x, y);
     }
-  let lo = -50, hi = 50;
-  for (let it = 0; it < iters; it++) {
-    const mid = (lo + hi) / 2;
-    const w = earthworkSurface(g, mask, raw, mid);
-    if (w.cut - ratio * w.fill > 0) lo = mid; else hi = mid;
-  }
-  const off = (lo + hi) / 2;
-  const surface = raw.map((v) => v + off);
+  const solve = (m: Uint8Array) => {
+    let lo = -50, hi = 50;
+    for (let it = 0; it < iters; it++) {
+      const mid = (lo + hi) / 2;
+      const w = earthworkSurface(g, m, raw, mid);
+      if (w.cut - ratio * w.fill > 0) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  };
+  // one shared shift, or one per section so every section balances on its own
+  const offs: number[] = [];
+  if (balance === 'section' && n > 1)
+    for (let z = 0; z < n; z++) {
+      const zm = new Uint8Array(mask.length);
+      for (let k = 0; k < zm.length; k++) if (zone[k] === z && mask[k]) zm[k] = 1;
+      offs.push(solve(zm));
+    }
+  else { const o = solve(mask); for (let z = 0; z < n; z++) offs.push(o); }
+  const surface = raw.map((v, k) => (zone[k] >= 0 ? v + offs[zone[k]] : NaN));
   let maxStep = 0;
   for (let j = 0; j < g.h; j++)
     for (let i = 0; i < g.w; i++) {
@@ -95,8 +108,13 @@ export function designZones(
       if (j + 1 < g.h && zone[k + g.w] >= 0 && zone[k + g.w] !== zone[k]) maxStep = Math.max(maxStep, Math.abs(surface[k] - surface[k + g.w]));
     }
   return {
-    planes: planes.map((p) => ({ ...p, a: p.a + off })),
+    planes: planes.map((p, z) => ({ ...p, a: p.a + offs[z] })),
     zone, n, surface, work: earthworkSurface(g, mask, surface), maxStep,
+    perZone: Array.from({ length: n }, (_, z) => {
+      const zm = new Uint8Array(mask.length);
+      for (let k = 0; k < zm.length; k++) if (zone[k] === z && mask[k]) zm[k] = 1;
+      return earthworkSurface(g, zm, surface);
+    }),
   };
 }
 

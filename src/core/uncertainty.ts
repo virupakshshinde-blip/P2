@@ -65,7 +65,7 @@ export interface BandOptions {
   runs?: number;
   seed?: number;
   /** Split into zones (multi-plane design); each run refits every zone. */
-  zones?: { zone: Int8Array; n: number } | null;
+  zones?: { zone: Int8Array; n: number; balance?: 'field' | 'section' } | null;
   fixedSlopes?: { sx: number; sy: number } | null;
 }
 
@@ -87,7 +87,7 @@ export function volumeBand(g: Grid, mask: Uint8Array, ratio: number, opt: BandOp
   const rand = mulberry32(opt.seed ?? 42);
   const sCorr = opt.rmse * Math.sqrt(share), sWhite = opt.rmse * Math.sqrt(1 - share);
   const solve = (gr: Grid) => {
-    if (opt.zones && opt.zones.n > 1) return designZones(gr, mask, opt.zones.zone, opt.zones.n, ratio, opt.fixedSlopes ?? null, 32).work;
+    if (opt.zones && opt.zones.n > 1) return designZones(gr, mask, opt.zones.zone, opt.zones.n, ratio, opt.fixedSlopes ?? null, 32, opt.zones.balance ?? 'field').work;
     const p: Plane = opt.fixedSlopes ? fixedSlopePlane(gr, mask, opt.fixedSlopes.sx, opt.fixedSlopes.sy) : fitPlane(gr, mask);
     return balancePlane(gr, mask, p, ratio, 32).work;
   };

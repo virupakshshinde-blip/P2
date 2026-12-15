@@ -276,3 +276,82 @@ describe('machine export', () => {
     expect(s).toContain('North-south grade (Y):    2.000 %');
   });
 });
+
+// ---- CutSheetRX-level workspace: sections, stakes, units, projects ----
+import { sectionIds } from '../src/core/sections';
+import { stakeGrid, stakesCsv } from '../src/core/stakes';
+import { units } from '../src/core/units';
+import { ringsFromGeoJson, ringsFromKml, saveProject, listProjects, deleteProject, SavedProject } from '../src/core/project';
+
+describe('sections drawn with lines', () => {
+  const g = makeGrid(60, 60, () => 1);
+  const m = all(g);
+  it('two crossing lines make four sections', () => {
+    const s = sectionIds(g, m, [[[-5, -30], [65, -30]], [[30, 5], [30, -65]]]);
+    expect(s.n).toBe(4);
+    const counts = new Map<number, number>();
+    s.zone.forEach((z) => counts.set(z, (counts.get(z) ?? 0) + 1));
+    expect(counts.get(-1)).toBeUndefined(); // every cell in the field gets a section
+    for (const c of counts.values()) expect(c).toBeGreaterThan(800);
+  });
+  it('a line that stops short is carried on to the field edge', () => {
+    expect(sectionIds(g, m, [[[20, -30], [40, -30]]]).n).toBe(2);
+  });
+  it('balances each section on its own when asked', () => {
+    const gg = makeGrid(60, 60, (x, y) => (y > -30 ? 10 + 0.01 * x : 12 - 0.02 * x) + 0.03 * Math.sin(x / 3));
+    const s = sectionIds(gg, all(gg), [[[-5, -30], [65, -30]]]);
+    const d = designZones(gg, all(gg), s.zone, s.n, 1.25, null, 40, 'section');
+    for (const w of d.perZone) expect(w.cut / w.fill).toBeCloseTo(1.25, 2);
+  });
+});
+
+describe('cut sheet stakes', () => {
+  it('places stakes inside the boundary with row letters and cut values', () => {
+    const g = makeGrid(100, 100, (x) => 5 + 0.01 * x);
+    const design = new Float32Array(100 * 100).fill(5.5);
+    const boundary: [number, number][] = [[0, 0], [100, 0], [100, -100], [0, -100]];
+    const r = stakeGrid(g, boundary, design, null, 20);
+    expect(r.stakes.length).toBe(25);
+    const a1 = r.stakes.find((s) => s.id === 'A1')!;
+    expect(a1.x).toBe(10); expect(a1.y).toBe(-10);
+    expect(a1.cut).toBeCloseTo(5 + 0.1 - 5.5, 4);
+    expect(r.stakes.find((s) => s.id === 'E5')).toBeTruthy();
+    const csv = stakesCsv(r.stakes, (x, y) => [x, y], 32615, 'ft').split('\n');
+    expect(csv[1]).toContain('cut_fill_ft');
+    expect(csv[2].startsWith('A1,1,10.00,-10.00')).toBe(true);
+  });
+});
+
+describe('units', () => {
+  it('formats US and metric', () => {
+    const us = units('us'), me = units('metric');
+    expect(us.vol(0.764554858 * 1000)).toBe('1,000');
+    expect(us.depth(0.3048)).toBe('1.00 ft');
+    expect(us.area(4046.8564224 * 2)).toBe('2.0');
+    expect(me.depth(0.123)).toBe('12 cm');
+    expect(me.area(25000)).toBe('2.50');
+    expect(us.toMetres(100)).toBeCloseTo(30.48, 6);
+  });
+});
+
+describe('projects and boundary import', () => {
+  it('reads GeoJSON and KML polygons', () => {
+    const r = ringsFromGeoJson({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: [[[[0, 0], [1, 0], [1, 1], [0, 0]]], [[[5, 5], [6, 5], [6, 6], [5, 6], [5, 5]]]] } }] });
+    expect(r.length).toBe(2);
+    expect(r[1].length).toBe(4); // closing point dropped
+    const k = ringsFromKml('<kml><Polygon><outerBoundaryIs><LinearRing><coordinates>-90,35,0 -89.9,35,0 -89.9,35.1,0 -90,35,0</coordinates></LinearRing></outerBoundaryIs></Polygon></kml>');
+    expect(k[0]).toEqual([[-90, 35], [-89.9, 35], [-89.9, 35.1]]);
+  });
+  it('saves, lists and deletes projects', () => {
+    const mem: Record<string, string> = {};
+    const store = { getItem: (k: string) => mem[k] ?? null, setItem: (k: string, v: string) => { mem[k] = v; } };
+    const p: SavedProject = { name: 'A', savedAt: '2026-12-15', source: 'sample', boundary: [[0, 0], [1, 0], [1, 1]], sections: [], ratio: 1.2, balance: 'section', slopeMode: 'best', fixE: 0, fixN: 0, units: 'us', stakeSpacing: 30.48 };
+    saveProject(p, store);
+    saveProject({ ...p, name: 'B' }, store);
+    saveProject({ ...p, ratio: 1.3 }, store);
+    const l = listProjects(store);
+    expect(l.map((q) => q.name)).toEqual(['A', 'B']);
+    expect(l[0].ratio).toBe(1.3);
+    expect(deleteProject('A', store).map((q) => q.name)).toEqual(['B']);
+  });
+});
