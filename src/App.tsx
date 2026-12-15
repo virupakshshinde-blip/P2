@@ -167,6 +167,7 @@ export default function App() {
   const [sun, setSun] = useState<Sun>(DEFAULT_SUN);
   const [sunOpen, setSunOpen] = useState(false);
   const [range, setRange] = useState<[number, number] | null>(null); // colour range, metres
+  const [autoFit, setAutoFit] = useState(true); // colour range follows the view until the user types a range
   const [blend, setBlend] = useState(true);
   const [satellite, setSatellite] = useState(true);
   const [lidarLayerOn, setLidarLayerOn] = useState(true);
@@ -546,6 +547,17 @@ export default function App() {
     const r = m && lidarOp > 0 && lidarLayerOn ? lidarRange(m.getBounds(), Math.min(16, Math.round(m.getZoom()))) : null;
     setRange(r ?? [zs.min, zs.max]);
   };
+  const fitRef = useRef(fitToView); fitRef.current = fitToView;
+  useEffect(() => {
+    if (!autoFit) return;
+    let t = 0;
+    const go = () => { clearTimeout(t); t = window.setTimeout(() => fitRef.current(), 250); };
+    go();
+    const m = mapRef.current;
+    m?.on('moveend', go);
+    window.addEventListener('lidar-tile', go);
+    return () => { clearTimeout(t); m?.off('moveend', go); window.removeEventListener('lidar-tile', go); };
+  }, [autoFit, lidarOp > 0, lidarLayerOn, ds, mapRef.current]);
   const fieldAcres = U.area(area);
   const cutPerArea = design && area ? design.work.cut / (U.sys === 'us' ? area / 4046.8564 : area / 1e4) : 0;
   const fallNow = sl ? { pct: sl.fallPct, hdg: ((sl.fallDir % 360) + 360) % 360 } : { pct: Math.hypot(fixE, fixN), hdg: ((Math.atan2(-fixE, -fixN) * 180) / Math.PI + 360) % 360 };
@@ -611,9 +623,9 @@ export default function App() {
                   )}
                   <div className="lbl">Color range, {unitLbl}</div>
                   <div className="range-row">
-                    <label className="stack"><span>Low</span><input type="number" step={U.sys === 'us' ? 1 : 0.5} value={+ft(lo).toFixed(1)} onChange={(e) => setRange([fromU(+e.target.value), hi])} /></label>
-                    <label className="stack"><span>High</span><input type="number" step={U.sys === 'us' ? 1 : 0.5} value={+ft(hi).toFixed(1)} onChange={(e) => setRange([lo, fromU(+e.target.value)])} /></label>
-                    <button onClick={fitToView}>Fit to view</button>
+                    <label className="stack"><span>Low</span><input type="number" step={U.sys === 'us' ? 1 : 0.5} value={+ft(lo).toFixed(1)} onChange={(e) => { setAutoFit(false); setRange([fromU(+e.target.value), hi]); }} /></label>
+                    <label className="stack"><span>High</span><input type="number" step={U.sys === 'us' ? 1 : 0.5} value={+ft(hi).toFixed(1)} onChange={(e) => { setAutoFit(false); setRange([lo, fromU(+e.target.value)]); }} /></label>
+                    <button className={autoFit ? 'on' : ''} title="Fit the colours to what is on screen, and keep fitting as you move" onClick={() => { setAutoFit(true); fitToView(); }}>Fit to view</button>
                   </div>
                   <div className="ramp-bar" />
                   <div className="row-sb small mono muted"><span>{ft(lo).toFixed(0)}</span><span>{ft(hi).toFixed(0)}</span></div>

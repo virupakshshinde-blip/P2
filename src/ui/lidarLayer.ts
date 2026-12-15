@@ -17,6 +17,7 @@ const tileBounds = (x: number, y: number, z: number) => {
 type TileData = { z: Float32Array; x0: number; y1: number; size: number; shade: Float32Array; slope: Float32Array; sun: string; mpp: number };
 const cache = new Map<string, TileData | null>();
 const pending = new Map<string, Promise<TileData | null>>();
+const failed = new Set<string>();
 
 async function loadTile(x: number, y: number, z: number): Promise<TileData | null> {
   const key = `${z}/${x}/${y}`;
@@ -29,8 +30,13 @@ async function loadTile(x: number, y: number, z: number): Promise<TileData | nul
       format: 'tiff', pixelType: 'F32', noData: '-9999', interpolation: 'RSP_BilinearInterpolation', f: 'image',
     });
     try {
-      const r = await fetch(`${THREEDEP_URL}?${q}`);
-      if (!r.ok) return null;
+      // the USGS server sometimes times out or returns 5xx under load: retry with backoff
+      let r: Response | null = null;
+      for (let a = 0; a < 4; a++) {
+        try { r = await fetch(`${THREEDEP_URL}?${q}`); if (r.ok) break; if (r.status < 500 && r.status !== 429) break; } catch { r = null; }
+        await new Promise((ok) => setTimeout(ok, 600 * 2 ** a));
+      }
+      if (!r || !r.ok) { failed.add(key); return null; }
       const tif = await fromArrayBuffer(await r.arrayBuffer());
       const band = (await (await tif.getImage()).readRasters())[0] as unknown as ArrayLike<number>;
       const zz = new Float32Array(256 * 256);
@@ -42,12 +48,14 @@ async function loadTile(x: number, y: number, z: number): Promise<TileData | nul
       const { shade, slope } = shadeArray(zz, 256, 256, (b.size / 256) * Math.cos((lat * Math.PI) / 180));
       const mpp = (b.size / 256) * Math.cos((lat * Math.PI) / 180);
       return { z: zz, ...b, shade, slope, sun: '', mpp };
-    } catch { return null; }
+    } catch { failed.add(key); return null; }
   })();
   pending.set(key, job);
   const t = await job;
   pending.delete(key);
-  cache.set(key, t);
+  // a network failure is not "no lidar here": leave it uncached so the next view asks again
+  if (failed.has(key)) failed.delete(key); else cache.set(key, t);
+  if (t) window.dispatchEvent(new Event('lidar-tile'));
   return t;
 }
 
