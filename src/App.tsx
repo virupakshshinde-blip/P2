@@ -230,12 +230,14 @@ export default function App() {
   const edges = useMemo(() => (design && design.n > 1 ? zoneEdges(design.zone, g.w, g.h) : []), [design, g]);
   const centres = useMemo(() => (design && design.n > 1 ? zoneCentres(design.zone, design.n, g.w) : []), [design, g]);
   const stakeInfo = useMemo(() => (design && closed ? stakeGrid(g, boundary, design.surface, design.zone, stakeSpacing) : null), [design, closed, g, boundary, stakeSpacing]);
+  // a paddy layout on rolling ground turns into hundreds of rings: ask for a bigger drop instead
+  const leveeTooMany = (zs.max - zs.min) / leveeDrop > 60;
   const levees = useMemo(() => {
-    if (!leveeOn || !mask) return [];
+    if (!leveeOn || !mask || leveeTooMany) return [];
     const surf = leveeSrc === 'design' && design ? design.surface : g.z;
     const ls = contourLevees(g, surf, mask, leveeDrop, 60);
     return leveeStyle === 'straight' ? ls.map((l) => ({ ...l, pts: simplify(l.pts, 25) })) : ls;
-  }, [leveeOn, mask, leveeSrc, design, g, leveeDrop, leveeStyle]);
+  }, [leveeOn, mask, leveeSrc, design, g, leveeDrop, leveeStyle, leveeTooMany]);
   const leveeLen = levees.reduce((s, l) => s + l.length, 0);
   // off the loaded field, read the ground from the map-wide lidar layer (refreshed as its tiles arrive)
   const [lidarTick, setLidarTick] = useState(0);
@@ -847,8 +849,8 @@ export default function App() {
                         <div className="tabbody">
                           <div className="seg2 wide"><button className={leveeStyle === 'curved' ? 'on' : ''} onClick={() => setLeveeStyle('curved')}>Curved</button><button className={leveeStyle === 'straight' ? 'on' : ''} onClick={() => setLeveeStyle('straight')}>Straight</button></div>
                           <div className="row-sb small"><span>Drop between levees</span><span className="mono">{U.sys === 'us' ? `${(leveeDrop / 0.3048).toFixed(2)} ft` : `${Math.round(leveeDrop * 100)} cm`}</span></div>
-                          <input className="full" type="range" min={0.03} max={0.15} step={0.00762} value={leveeDrop} onChange={(e) => setLeveeDrop(+e.target.value)} />
-                          <p className="small muted">{levees.length ? `${levees.length} levees · ${U.dist(leveeLen)} in all` : 'Laying out levees…'}</p>
+                          <input className="full" type="range" min={0.03} max={0.6096} step={0.00762} value={leveeDrop} onChange={(e) => setLeveeDrop(+e.target.value)} />
+                          <p className="small muted">{leveeTooMany ? `This field falls ${U.depth(zs.max - zs.min)}, which is too much for levees ${U.depth(leveeDrop)} apart. Raise the drop between levees.` : levees.length ? `${levees.length} levees · ${U.dist(leveeLen)} in all` : 'Laying out levees…'}</p>
                           <button className={`green big ${mode === 'well' ? 'on-out' : ''}`} onClick={() => setMode(mode === 'well' ? 'none' : 'well')}>✎ Edit levees · well · pipe</button>
                           {well && <p className="small muted">Well at the marked spot; water runs down the paddies from there.</p>}
                           <button className="more" onClick={() => setLeveeMore(!leveeMore)}>{leveeMore ? '▾' : '▸'} More options</button>
@@ -893,7 +895,7 @@ export default function App() {
                 </tbody></table>
               )}
               
-                          <button className="danger-out" onClick={() => setPondLine([])}>Clear area</button>
+                          {pondLine.length > 0 && <button className="danger-out" onClick={() => setPondLine([])}>Clear dam</button>}
                         </div>
                       )}
 
@@ -970,7 +972,7 @@ export default function App() {
           )}
           <div className="br-stack">
             <div className="unit-tog"><button className={unitSys === 'us' ? 'on' : ''} onClick={() => setUnitSys('us')}>Imperial</button><button className={unitSys === 'metric' ? 'on' : ''} onClick={() => setUnitSys('metric')}>Metric</button></div>
-            {closed && flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
+            {closed && !busy && flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
             {warn && warn.level !== 'ok' && <div className="flown warn-pill" title={warn.message}>{Number.isFinite(warn.years) ? `${warn.years.toFixed(1)} years old` : ds.source === 'global' ? 'Not lidar' : 'Date unknown'}</div>}
           </div>
 
