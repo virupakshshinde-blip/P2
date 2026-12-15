@@ -99,7 +99,7 @@ export function View3D({ g, mask, design, cutfill, units: U }: Props) {
     renderer.setSize(width, height);
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xdfe7ea);
+    scene.background = new THREE.Color(0x0f171b);
     const camera = new THREE.PerspectiveCamera(45, width / height, 1, 50000);
     const span = Math.max(W, H) * cell;
     camera.position.set(span * 0.5, span * 0.6, span * 0.8);

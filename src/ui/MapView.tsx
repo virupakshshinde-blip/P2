@@ -120,9 +120,10 @@ export function MapView(p: MapViewProps) {
 
   // create the map once
   useEffect(() => {
-    const m = L.map(el.current!, { zoomControl: true, doubleClickZoom: false, preferCanvas: true, maxZoom: 21, zoomSnap: 0.25, wheelPxPerZoomLevel: 120 });
+    const m = L.map(el.current!, { zoomControl: false, doubleClickZoom: false, preferCanvas: true, maxZoom: 21, zoomSnap: 0.25, wheelPxPerZoomLevel: 120 });
     m.attributionControl.setPrefix(false);
-    L.control.scale({ imperial: true, metric: true }).addTo(m);
+    L.control.zoom({ position: 'bottomright' }).addTo(m);
+    L.control.scale({ imperial: true, metric: true, position: 'bottomright' }).addTo(m);
     vectors.current = L.layerGroup().addTo(m);
     stakeLayer.current = L.layerGroup().addTo(m);
     map.current = m;

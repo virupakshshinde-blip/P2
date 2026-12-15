@@ -23,6 +23,7 @@ import { profile, profileStats, ProfilePoint } from './core/profile';
 import { valleyDam, ringPit } from './core/pond';
 import { tileLayout, tileCost, tileGeoJson, EXAMPLE_PRICE_PER_FT, PIPE_SIZES_IN } from './core/tile';
 import { SAMPLE_DEM } from './data/sampleDem';
+import { Icon, IconName } from './ui/icons';
 import { MapView, DrawMode, Basemap, geocode } from './ui/MapView';
 import { View3D } from './ui/View3D';
 import { hillshade, Layer, renderImage } from './ui/render';
@@ -457,15 +458,42 @@ export default function App() {
     </section>
   );
 
+  const go = (id: string) => { setTab('map'); setPanel(id); };
+  const rail: { id: string; label: string; icon: IconName; on: boolean; act: () => void; dis?: boolean }[] = [
+    { id: 'field', label: 'Field', icon: 'field', on: panel === 'field' && tab === 'map', act: () => go('field') },
+    { id: 'draw', label: 'Draw', icon: 'draw', on: mode === 'boundary', act: () => { go('field'); setBoundary([]); setSectionLines([]); setMode('boundary'); } },
+    { id: 'design', label: 'Design', icon: 'plane', on: panel === 'design' && tab === 'map', act: () => go('design') },
+    { id: 'split', label: 'Split', icon: 'split', on: mode === 'sections', dis: !closed, act: () => { go('sections'); setStrips(1); setMode(mode === 'sections' ? 'none' : 'sections'); } },
+    { id: 'stakes', label: 'Stakes', icon: 'stakes', on: panel === 'stakes' && tab === 'map', act: () => { go('stakes'); setShowStakes(true); } },
+    { id: 'profile', label: 'Profile', icon: 'profile', on: mode === 'profile', act: () => { setTab('map'); setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); } },
+    { id: 'levees', label: 'Levees', icon: 'levee', on: panel === 'levees' && tab === 'map', act: () => go('levees') },
+    { id: 'pond', label: 'Pond', icon: 'pond', on: panel === 'pond' && tab === 'map', act: () => go('pond') },
+    { id: 'tile', label: 'Tile', icon: 'tile', on: panel === 'tile' && tab === 'map', act: () => go('tile') },
+    { id: 'rain', label: '3D rain', icon: 'rain', on: tab === '3d', act: () => setTab(tab === '3d' ? 'map' : '3d') },
+    { id: 'export', label: 'Export', icon: 'export', on: panel === 'export' && tab === 'map', act: () => go('export') },
+  ];
+  const srcChip = ds.source === 'sample' ? 'Sample · 3DEP lidar' : ds.source === '3dep' ? '3DEP lidar' : ds.source === 'hrdem' ? 'HRDEM lidar' : ds.source === 'global' ? '30 m terrain' : 'Survey';
+
   return (
     <div className="app">
-      <header>
+      <header className="topbar">
         <div className="brand">
           <span className="logo" aria-hidden>P2</span>
-          <div><h1>Field grading planner</h1><p>{projectName || ds.name}</p></div>
+          <div className="brand-text">
+            <h1>{projectName || ds.name}</h1>
+            <p>
+              <span className={`chip ${warn?.level ?? 'ok'}`} title={warn?.message ?? ''}>{srcChip}{ds.lidar?.quality && ds.source !== 'global' ? ` · ${ds.lidar.quality}` : ''}{warn && Number.isFinite(warn.years) ? ` · ${warn.years.toFixed(1)} yr old` : ''}</span>
+              <span className="muted">UTM {ds.zone} · {g.cell} m cells</span>
+            </p>
+          </div>
+        </div>
+        <div className="search">
+          <Icon name="search" />
+          <input aria-label="Search a place or lat, lon" placeholder="Search a place, or lat, lon" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && onSearch()} />
+          <button className="icon" onClick={onGps} title="Go to my location" aria-label="Go to my location"><Icon name="gps" /></button>
         </div>
         <div className="head-tools">
-          <nav className="tabs" role="tablist">
+          <nav className="seg" role="tablist" aria-label="View">
             <button role="tab" aria-selected={tab === 'map'} className={tab === 'map' ? 'on' : ''} onClick={() => setTab('map')}>Map</button>
             <button role="tab" aria-selected={tab === '3d'} className={tab === '3d' ? 'on' : ''} onClick={() => setTab('3d')}>3D + rain</button>
           </nav>
@@ -476,43 +504,18 @@ export default function App() {
         </div>
       </header>
 
-      {warn && <div className={`banner ${warn.level}`}>{warn.message}</div>}
-      {msg && <div className="banner info" role="status">{msg} <button className="link" onClick={() => setMsg('')}>Dismiss</button></div>}
+      <div className="shell">
+        <nav className="rail" aria-label="Tools">
+          {rail.map((r) => (
+            <button key={r.id} className={r.on ? 'on' : ''} disabled={r.dis} onClick={r.act} title={r.label}>
+              <Icon name={r.icon} /><span>{r.label}</span>
+            </button>
+          ))}
+        </nav>
 
-      <div className="work">
-        <div className="stage">
+        <main className="stage">
           {tab === 'map' && (
             <>
-              <div className="maptools">
-                <input aria-label="Search a place or lat, lon" placeholder="Search a place, or lat, lon" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && onSearch()} />
-                <button onClick={onSearch}>Go</button>
-                <button onClick={onGps} title="Go to my location">My location</button>
-                <span className="sep" />
-                {mode === 'boundary'
-                  ? <><button className="primary" disabled={boundary.length < 3 || busy} onClick={finishBoundary}>{busy ? 'Loading…' : `Finish field (${boundary.length})`}</button><button onClick={() => setBoundary((b) => b.slice(0, -1))} disabled={!boundary.length}>Undo</button></>
-                  : <button onClick={() => { setBoundary([]); setSectionLines([]); setMode('boundary'); }}>Draw field</button>}
-                {mode === 'sections'
-                  ? <button className="primary" onClick={() => setMode('none')}>Done splitting</button>
-                  : <button disabled={!closed} onClick={() => { setStrips(1); setMode('sections'); }}>Split into sections</button>}
-                {sectionLines.length > 0 && mode !== 'boundary' && <button onClick={() => setSectionLines((l) => l.slice(0, -1))}>Remove last line</button>}
-                {mode === 'profile'
-                  ? <button className="primary" onClick={() => setMode('none')}>Done</button>
-                  : <button onClick={() => { setProfileLine([]); setMode('profile'); }}>Profile</button>}
-              </div>
-              <div className="layerbar">
-                {(['cutfill', 'elevation', 'ponding', 'hillshade'] as Layer[]).map((l) => (
-                  <button key={l} className={layer === l ? 'on' : ''} onClick={() => setLayer(l)}>{{ cutfill: 'Cut / fill', elevation: 'Elevation', ponding: 'Ponding', hillshade: 'Relief' }[l]}</button>
-                ))}
-                <label>Contours <select value={interval} onChange={(e) => setIntervalM(+e.target.value)}>
-                  {(U.sys === 'us' ? [0.1, 0.2, 0.5, 1] : [0.03, 0.05, 0.1, 0.2, 0.5].map((v) => v / 0.3048)).map((ft) => +(ft * 0.3048).toFixed(4)).map((v) => <option key={v} value={v}>{U.sys === 'us' ? `${(v / 0.3048).toFixed(1)} ft` : `${Math.round(v * 100)} cm`}</option>)}
-                </select></label>
-                <label><input type="checkbox" checked={showFlow} onChange={(e) => setShowFlow(e.target.checked)} /> Flow lines</label>
-                <label><input type="checkbox" checked={showStakes} onChange={(e) => setShowStakes(e.target.checked)} /> Stakes</label>
-                <label>Imagery <select value={basemap} onChange={(e) => setBasemap(e.target.value as Basemap)}>
-                  <option value="esri">Esri World Imagery</option><option value="usgs">USGS (US only)</option><option value="none">None</option>
-                </select></label>
-                <label>Overlay <input type="range" min={0} max={1} step={0.05} value={opacity} onChange={(e) => setOpacity(+e.target.value)} /></label>
-              </div>
               <MapView
                 g={g} zone={ds.zone} layer={layer} shade={shade} mask={mask} zmin={zs.min} zmax={zs.max} cutfill={cutfill} cfRange={cfRange} depth={drainage.depth}
                 segs={segs} drainage={drainage} showFlow={showFlow} boundary={boundary} sectionLines={sectionLines} sectionEdges={edges}
@@ -523,24 +526,62 @@ export default function App() {
                 onBoundary={setBoundary} onSectionLines={setSectionLines} readout={readout} fitKey={ds.key} basemap={basemap} opacity={opacity}
                 ponds={bigPonds.slice(0, 8)} goto={goto}
               />
-              <Legend layer={layer} zmin={zs.min} zmax={zs.max} cfRange={cfRange} U={U} />
+              <div className="dock">
+                <div className="seg small" role="radiogroup" aria-label="Map layer">
+                  {(['cutfill', 'elevation', 'ponding', 'hillshade'] as Layer[]).map((l) => (
+                    <button key={l} className={layer === l ? 'on' : ''} onClick={() => setLayer(l)}>{{ cutfill: 'Cut / fill', elevation: 'Elevation', ponding: 'Ponding', hillshade: 'Relief' }[l]}</button>
+                  ))}
+                </div>
+                <Legend layer={layer} zmin={zs.min} zmax={zs.max} cfRange={cfRange} U={U} />
+                <div className="dock-row">
+                  <label className="tog"><input type="checkbox" checked={showFlow} onChange={(e) => setShowFlow(e.target.checked)} /> Flow</label>
+                  <label className="tog"><input type="checkbox" checked={showStakes} onChange={(e) => setShowStakes(e.target.checked)} /> Stakes</label>
+                  <label>Contours <select value={interval} onChange={(e) => setIntervalM(+e.target.value)}>
+                    {(U.sys === 'us' ? [0.1, 0.2, 0.5, 1] : [0.03, 0.05, 0.1, 0.2, 0.5].map((v) => v / 0.3048)).map((ft) => +(ft * 0.3048).toFixed(4)).map((v) => <option key={v} value={v}>{U.sys === 'us' ? `${(v / 0.3048).toFixed(1)} ft` : `${Math.round(v * 100)} cm`}</option>)}
+                  </select></label>
+                </div>
+                <div className="dock-row">
+                  <label>Imagery <select value={basemap} onChange={(e) => setBasemap(e.target.value as Basemap)}>
+                    <option value="esri">Esri satellite</option><option value="usgs">USGS (US)</option><option value="none">None</option>
+                  </select></label>
+                  <label className="grow">Overlay <input type="range" min={0} max={1} step={0.05} value={opacity} onChange={(e) => setOpacity(+e.target.value)} /></label>
+                </div>
+              </div>
+              {(mode === 'boundary' || mode === 'sections') && (
+                <div className="modebar">
+                  {mode === 'boundary' && <>
+                    <span>Drawing field · {boundary.length} corners</span>
+                    <button onClick={() => setBoundary((b) => b.slice(0, -1))} disabled={!boundary.length}>Undo</button>
+                    <button onClick={() => { setMode('none'); }}>Cancel</button>
+                    <button className="primary" disabled={boundary.length < 3 || busy} onClick={finishBoundary}>{busy ? 'Loading…' : 'Finish field'}</button>
+                  </>}
+                  {mode === 'sections' && <>
+                    <span>Splitting · {sectionLines.length} lines · {design?.n ?? 1} sections</span>
+                    <button disabled={!sectionLines.length} onClick={() => setSectionLines((l) => l.slice(0, -1))}>Remove last line</button>
+                    <button className="primary" onClick={() => setMode('none')}>Done</button>
+                  </>}
+                </div>
+              )}
               {prof && profStats && (
                 <div className="profile">
                   <div className="row wrap">
                     <b>Profile A–B</b>
-                    <span className="small">{U.dist(profStats.length)} long · overall grade {profStats.grade.toFixed(3)}% · steepest {profStats.steepest.toFixed(2)}% · ground {U.elev(profStats.min)} to {U.elev(profStats.max)}</span>
-                    <button onClick={() => save('p2-profile.csv', ['distance_m,easting_m,northing_m,ground_m,design_m,cut_fill_m', ...prof.map((q) => [q.d.toFixed(2), q.x.toFixed(2), q.y.toFixed(2), q.ground.toFixed(3), Number.isNaN(q.design) ? '' : q.design.toFixed(3), Number.isNaN(q.design) ? '' : (q.ground - q.design).toFixed(3)].join(','))].join('\n'), 'text/csv')}>Profile CSV</button>
-                    <button onClick={() => setProfileLine([])}>Clear</button>
+                    <span className="small muted">{U.dist(profStats.length)} long · overall grade {profStats.grade.toFixed(3)}% · steepest {profStats.steepest.toFixed(2)}% · ground {U.elev(profStats.min)} to {U.elev(profStats.max)}</span>
+                    <span className="grow" />
+                    <button onClick={() => save('p2-profile.csv', ['distance_m,easting_m,northing_m,ground_m,design_m,cut_fill_m', ...prof.map((q) => [q.d.toFixed(2), q.x.toFixed(2), q.y.toFixed(2), q.ground.toFixed(3), Number.isNaN(q.design) ? '' : q.design.toFixed(3), Number.isNaN(q.design) ? '' : (q.ground - q.design).toFixed(3)].join(','))].join('\n'), 'text/csv')}>CSV</button>
+                    <button className="icon" aria-label="Close profile" onClick={() => setProfileLine([])}><Icon name="close" /></button>
                   </div>
                   <ProfileChart p={prof} U={U} />
                 </div>
               )}
+              {msg && <div className="toast" role="status">{msg}<button className="icon" aria-label="Dismiss" onClick={() => setMsg('')}><Icon name="close" /></button></div>}
             </>
           )}
-          {tab === "3d" && <View3D g={g} mask={mask} design={design?.surface ?? null} cutfill={cutfill} units={U} />}
-        </div>
+          {tab === "3d" && <div className="stage-scroll"><View3D g={g} mask={mask} design={design?.surface ?? null} cutfill={cutfill} units={U} /></div>}
+        </main>
 
-        <aside>
+        <aside className="side">
+          {warn && warn.level !== 'ok' && <div className={`note ${warn.level}`}>{warn.message}</div>}
           <div className="kpis">
             <div><span>Cut</span><strong>{design ? U.vol(design.work.cut) : '—'}</strong><em>{U.volUnit}</em></div>
             <div><span>Fill</span><strong>{design ? U.vol(design.work.fill) : '—'}</strong><em>{U.volUnit}</em></div>
@@ -798,18 +839,16 @@ export default function App() {
               ) : <p className="muted small">Saved projects stay in this browser. Elevation reloads when you open one.</p>}
             </div>
           ), projects.length ? `${projects.length} saved` : '')}
+          <p className="credits">Elevation: USGS 3DEP, NRCan HRDEM, AWS Terrain Tiles. Imagery: Esri or USGS. Soil: ISRIC SoilGrids (CC BY 4.0). Search: OpenStreetMap. Planning estimates only; check with a survey before moving dirt.</p>
         </aside>
       </div>
-      <footer>
-        Elevation: USGS 3DEP lidar (public domain). Imagery: Esri World Imagery or USGS The National Map. Soil: ISRIC SoilGrids (CC BY 4.0). Search: OpenStreetMap Nominatim. Planning estimates only; check with a survey before moving dirt.
-      </footer>
     </div>
   );
 }
 
 function Legend({ layer, zmin, zmax, cfRange, U }: { layer: Layer; zmin: number; zmax: number; cfRange: number; U: ReturnType<typeof makeUnits> }) {
   if (layer === 'cutfill')
-    return <div className="legend"><span className="sw cut" /> Cut <span className="ramp cf" /> <span className="sw fill" /> Fill · full colour at {U.depth(cfRange)} · black line = no change · white lines = section edges</div>;
+    return <div className="legend">Cut <span className="ramp cf" /> Fill <span>full colour at ±{U.depth(cfRange)} · black line = no change</span></div>;
   if (layer === 'elevation')
     return <div className="legend">{U.elev(zmin)} <span className="ramp elev" /> {U.elev(zmax)} · relief {U.depth(zmax - zmin)}</div>;
   if (layer === 'ponding') return <div className="legend"><span className="sw water" /> Standing water if the field filled to its spill points (deeper = darker)</div>;
@@ -833,8 +872,8 @@ function ProfileChart({ p, U }: { p: ProfilePoint[]; U: ReturnType<typeof makeUn
   return (
     <svg className="profile-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Elevation profile: ground and design along the line">
       {bars}
-      <path d={gPath} fill="none" stroke="#6b4a2b" strokeWidth={2} />
-      {dPath && <path d={dPath} fill="none" stroke="#0b5d63" strokeWidth={2} strokeDasharray="6 4" />}
+      <path d={gPath} fill="none" stroke="#e0b07a" strokeWidth={2} />
+      {dPath && <path d={dPath} fill="none" stroke="#3cc6c0" strokeWidth={2} strokeDasharray="6 4" />}
       {ticks.map((t) => <g key={t}><line x1={L} x2={W - R} y1={y(t)} y2={y(t)} stroke="currentColor" opacity={0.1} /><text x={L - 6} y={y(t) + 4} fontSize={11} textAnchor="end" fill="currentColor" opacity={0.7}>{U.elev(t)}</text></g>)}
       <text x={L} y={H - 6} fontSize={11} fill="currentColor" opacity={0.7}>A</text>
       <text x={W - R} y={H - 6} fontSize={11} textAnchor="end" fill="currentColor" opacity={0.7}>B · {U.dist(dMax)}</text>
