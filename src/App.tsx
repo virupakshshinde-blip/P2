@@ -20,6 +20,7 @@ import { listProjects, saveProject, deleteProject, ringsFromFile, SavedProject, 
 import { cutSheetPdf } from './core/report';
 import { contourLevees, leveesGeoJson, leveesKml } from './core/levees';
 import { profile, profileStats, ProfilePoint } from './core/profile';
+import { valleyDam, ringPit } from './core/pond';
 import { SAMPLE_DEM } from './data/sampleDem';
 import { MapView, DrawMode, Basemap, geocode } from './ui/MapView';
 import { View3D } from './ui/View3D';
@@ -141,10 +142,17 @@ export default function App() {
   const [leveeSrc, setLeveeSrc] = useState<'design' | 'existing'>('existing');
   const [leveeDrop, setLeveeDrop] = useState(0.2 * 0.3048);
   const [profileLine, setProfileLine] = useState<Pt[]>([]);
+  const [pondType, setPondType] = useState<'valley' | 'ring'>('valley');
+  const [pondLine, setPondLine] = useState<Pt[]>([]);
+  const [damHeight, setDamHeight] = useState(3 * 0.3048 * 2); // m above the lowest ground on the dam line
+  const [pitDig, setPitDig] = useState(1.5);
+  const [damTop, setDamTop] = useState(10 * 0.3048);
+  const [damSlope, setDamSlope] = useState(3);
+  const [freeboard, setFreeboard] = useState(1 * 0.3048);
   const { g } = ds;
 
   // soil belongs to a field: forget it when a different field is loaded
-  useEffect(() => { setSoil(null); setSoilClass(''); setProfileLine([]); }, [ds]);
+  useEffect(() => { setSoil(null); setSoilClass(''); setProfileLine([]); setPondLine([]); }, [ds]);
 
   const shade = useMemo(() => hillshade(g), [g]);
   const closed = boundary.length >= 3 && mode !== 'boundary';
@@ -179,6 +187,24 @@ export default function App() {
   const leveeLen = levees.reduce((s, l) => s + l.length, 0);
   const prof = useMemo(() => (profileLine.length >= 2 ? profile(g, design?.surface ?? null, profileLine, Math.max(g.cell, 1)) : null), [g, design, profileLine]);
   const profStats = prof ? profileStats(prof) : null;
+  const pond = useMemo(() => {
+    if (pondType === 'valley' && pondLine.length >= 2) {
+      let low = Infinity;
+      for (const [x, y] of pondLine) low = Math.min(low, sample(g, x, y));
+      // lowest ground along the whole line, not only at its points
+      for (let s = 1; s < pondLine.length; s++) for (let t = 0; t <= 50; t++) { const x = pondLine[s - 1][0] + (pondLine[s][0] - pondLine[s - 1][0]) * t / 50, y = pondLine[s - 1][1] + (pondLine[s][1] - pondLine[s - 1][1]) * t / 50; const z = sample(g, x, y); if (z < low) low = z; }
+      if (!Number.isFinite(low)) return null;
+      return { kind: 'valley' as const, crest: low + damHeight, r: valleyDam(g, pondLine, { crest: low + damHeight, topWidth: damTop, sideSlope: damSlope }, freeboard) };
+    }
+    if (pondType === 'ring' && pondLine.length >= 3) return { kind: 'ring' as const, r: ringPit(g, pondLine, pitDig, { topWidth: damTop, sideSlope: damSlope }, freeboard, ratio) };
+    return null;
+  }, [pondType, pondLine, g, damHeight, damTop, damSlope, freeboard, pitDig, ratio]);
+  const pondWater = useMemo(() => {
+    if (!pond) return null;
+    if (pond.kind === 'valley') return pond.r.water;
+    return polygonMask(g, pondLine);
+  }, [pond, g, pondLine]);
+  const acft = (m3: number) => (U.sys === 'us' ? `${(m3 / 1233.48).toFixed(1)} acre-ft` : `${fmt(m3)} m³`);
   const haul = useMemo(() => (design && mask ? haulEstimate(g, mask, design.surface) : null), [g, mask, design]);
   const cost = haul ? haulCost(haul, { perM3, per100m, m3PerHour }) : null;
   const soilName = soilClass || (soil ? textureClass(soil) : '');
@@ -389,6 +415,7 @@ export default function App() {
     const notes: [string, string][] = [['Lidar', lidarText]];
     if (soilText) notes.push(['Soil', soilText]);
     if (haulText) notes.push(['Haul', haulText]);
+    if (pond) notes.push(['Pond', pond.kind === 'valley' ? `Valley dam ${U.dist(pond.r.damLength)} long holds ${acft(pond.r.storage)} at ${U.elev(pond.r.level)}${pond.r.spillsAroundEnd ? ' (spills round the end first)' : ''}; ${U.vol(pond.r.damFill)} ${U.volUnit} of fill` : `Ring reservoir holds ${acft(pond.r.storage)}; ${U.vol(pond.r.dug)} ${U.volUnit} dug`]);
     if (leveeOn && levees.length) notes.push(['Rice levees', `${levees.length} levees at ${U.depth(leveeDrop)} drop, ${U.dist(leveeLen)} in all`]);
     notes.push(['Ponding today', `${drainage.ponds.length} low spots deeper than 3 cm, ${U.vol(pondVol)} ${U.volUnit} of storage before they spill`]);
     const blob = await cutSheetPdf({
@@ -470,7 +497,8 @@ export default function App() {
                 g={g} zone={ds.zone} layer={layer} shade={shade} mask={mask} zmin={zs.min} zmax={zs.max} cutfill={cutfill} cfRange={cfRange} depth={drainage.depth}
                 segs={segs} drainage={drainage} showFlow={showFlow} boundary={boundary} sectionLines={sectionLines} sectionEdges={edges}
                 stakes={stakeInfo?.stakes ?? []} stakeSpacing={stakeSpacing} showStakes={showStakes} surveyPts={survey} units={U} mode={mode}
-                levees={levees} profileLine={profileLine} onProfileLine={(l) => { setProfileLine(l); setMode('none'); }}
+                levees={levees} pondLine={pondLine} pondRing={pondType === 'ring'} pondWater={pondWater} onPondLine={(l) => { setPondLine(l); setMode('none'); }}
+                profileLine={profileLine} onProfileLine={(l) => { setProfileLine(l); setMode('none'); }}
                 onBoundary={setBoundary} onSectionLines={setSectionLines} readout={readout} fitKey={ds.key} basemap={basemap} opacity={opacity}
                 ponds={bigPonds.slice(0, 8)} goto={goto}
               />
@@ -587,6 +615,41 @@ export default function App() {
               <p className="muted small">Each levee follows a contour, so every paddy holds water at one level. On a graded plane they come out straight and parallel. Traced on lightly smoothed lidar; ditch banks and roads are skipped, and pieces under {U.dist(60)} are dropped.</p>
             </div>
           ), leveeOn ? `${levees.length} levees` : '')}
+
+          {P('pond', 'Pond', (
+            <div className="stack-v">
+              <div className="row" role="radiogroup" aria-label="Pond type">
+                <label><input type="radio" checked={pondType === 'valley'} onChange={() => { setPondType('valley'); setPondLine([]); }} /> Valley dam</label>
+                <label><input type="radio" checked={pondType === 'ring'} onChange={() => { setPondType('ring'); setPondLine([]); }} /> Ring reservoir</label>
+              </div>
+              <div className="row wrap">
+                {mode === 'pond' ? <button className="primary" onClick={() => setMode('none')}>Cancel drawing</button> : <button onClick={() => { setPondLine([]); setMode('pond'); }}>{pondType === 'valley' ? 'Draw the dam' : 'Draw the reservoir'}</button>}
+                {pondLine.length > 0 && <button onClick={() => setPondLine([])}>Clear</button>}
+              </div>
+              <div className="row wrap">
+                {pondType === 'valley'
+                  ? <label>Dam height <input type="number" min={0.5} step={0.5} value={+(U.sys === 'us' ? damHeight / 0.3048 : damHeight).toFixed(1)} onChange={(e) => setDamHeight(U.toMetres(+e.target.value || 1))} /> {U.distUnit}</label>
+                  : <label>Dig depth <input type="number" min={0.3} step={0.5} value={+(U.sys === 'us' ? pitDig / 0.3048 : pitDig).toFixed(1)} onChange={(e) => setPitDig(U.toMetres(+e.target.value || 1))} /> {U.distUnit}</label>}
+                <label>Top width <input type="number" min={1} step={1} value={+(U.sys === 'us' ? damTop / 0.3048 : damTop).toFixed(1)} onChange={(e) => setDamTop(U.toMetres(+e.target.value || 3))} /> {U.distUnit}</label>
+                <label>Side slope <input type="number" min={1} max={6} step={0.5} value={damSlope} onChange={(e) => setDamSlope(+e.target.value || 3)} /> : 1</label>
+                <label>Freeboard <input type="number" min={0} step={0.5} value={+(U.sys === 'us' ? freeboard / 0.3048 : freeboard).toFixed(1)} onChange={(e) => setFreeboard(U.toMetres(+e.target.value))} /> {U.distUnit}</label>
+              </div>
+              {pond?.kind === 'valley' && (Number.isNaN(pond.r.level) ? <p className="small warn">No water would stand against this dam. Draw it across a draw, from bank to bank.</p> : (
+                <table className="mini"><tbody>
+                  <tr><th>Holds</th><td><b>{acft(pond.r.storage)}</b> over {U.area(pond.r.area)} {U.areaUnit}, up to {U.depth(pond.r.maxDepth)} deep</td></tr>
+                  <tr><th>Water level</th><td>{U.elev(pond.r.level)} {pond.r.spillsAroundEnd ? <b className="warn">· spills round the end of the dam before the crest; lengthen the dam</b> : pond.r.reachesGridEdge ? <span className="warn">· the pool runs past the loaded area, so it may be bigger</span> : `· crest ${U.elev(pond.crest)} less freeboard`}</td></tr>
+                  <tr><th>Dam</th><td>{U.dist(pond.r.damLength)} long, up to {U.depth(pond.r.maxHeight)} high, {U.vol(pond.r.damFill)} {U.volUnit} of fill</td></tr>
+                </tbody></table>))}
+              {pond?.kind === 'ring' && (
+                <table className="mini"><tbody>
+                  <tr><th>Holds</th><td><b>{acft(pond.r.storage)}</b> over {U.area(pond.r.area)} {U.areaUnit}</td></tr>
+                  <tr><th>Floor / bank top</th><td>{U.elev(pond.r.floor)} / {U.elev(pond.r.crest)} (water to {U.elev(pond.r.level)})</td></tr>
+                  <tr><th>Earthwork</th><td>{U.vol(pond.r.dug)} {U.volUnit} dug, {U.vol(pond.r.bank)} {U.volUnit} in a {U.dist(pond.r.perimeter)} bank (spoil ÷ {ratio.toFixed(2)} for packing)</td></tr>
+                </tbody></table>
+              )}
+              <p className="muted small">{pondType === 'valley' ? 'The dam is raised into the lidar surface and the surface is flooded, so the pool stops where water would really spill: over the crest, or round the end of the dam if the bank there is lower. Put the spillway at the lower end.' : 'The inside is dug out and the spoil builds the bank, so the bank height balances with the digging.'}</p>
+            </div>
+          ), pond ? acft(pond.r.storage) : '')}
 
           {P('soilhaul', 'Soil and haul cost', (
             <div className="stack-v">

@@ -416,3 +416,45 @@ describe('elevation profile', () => {
     expect(s.steepest).toBeCloseTo(1, 4);
   });
 });
+
+// ---- pond design ----
+import { valleyDam, ringPit, lineCells } from '../src/core/pond';
+
+describe('pond design', () => {
+  // a V-shaped draw running south (y falls), banks rising 2% to each side, 0.5% down-valley
+  const valley = makeGrid(80, 100, (x, y) => 10 + 0.02 * Math.abs(x - 80) + 0.005 * (y + 200), 2);
+  it('holds water behind a valley dam up to the working level', () => {
+    const d = valleyDam(valley, [[20, -120], [140, -120]], { crest: 10.95, topWidth: 3, sideSlope: 3 }, 0.3);
+    expect(d.spillsAroundEnd).toBe(false);
+    expect(d.reachesGridEdge).toBe(false);
+    expect(d.level).toBeCloseTo(10.65, 5);
+    expect(d.storage).toBeGreaterThan(0);
+    expect(d.maxDepth).toBeGreaterThan(0.2);
+    expect(d.damFill).toBeGreaterThan(0);
+    expect(d.damLength).toBeCloseTo(120, 6);
+    // water only upstream (north) of the dam
+    let south = 0; d.water.forEach((v, k) => { if (v && Math.floor(k / 80) > 61) south++; });
+    expect(south).toBe(0);
+  });
+  it('spills round the end of a dam that is too short', () => {
+    const d = valleyDam(valley, [[60, -120], [100, -120]], { crest: 11.5, topWidth: 3, sideSlope: 3 }, 0.3);
+    expect(d.spillsAroundEnd).toBe(true);
+    expect(d.level).toBeLessThan(11.2);
+  });
+  it('balances a ring pit bank with its spoil', () => {
+    const flat = makeGrid(60, 60, () => 5, 2);
+    const r = ringPit(flat, [[30, -30], [90, -30], [90, -90], [30, -90]], 1.5, { topWidth: 3, sideSlope: 3 }, 0.3, 1.2);
+    expect(r.floor).toBeCloseTo(3.5, 6);
+    expect(r.bank).toBeCloseTo(r.dug / 1.2, -1);
+    expect(r.crest).toBeGreaterThan(5);
+    expect(r.storage).toBeGreaterThan(r.dug * 0.9);
+  });
+  it('rasterises lines without diagonal gaps', () => {
+    const g = makeGrid(20, 20, () => 0);
+    const c = lineCells(g, [[0.5, -0.5], [19.5, -19.5]]);
+    for (let n = 1; n < c.length; n++) {
+      const a = c[n - 1], b = c[n];
+      expect(Math.abs((a % 20) - (b % 20)) + Math.abs(Math.floor(a / 20) - Math.floor(b / 20))).toBe(1);
+    }
+  });
+});
