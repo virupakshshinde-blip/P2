@@ -245,9 +245,12 @@ export function MapView(p: MapViewProps) {
     m.getContainer().classList.toggle('blend', p.blend);
   }, [p.blend]);
 
-  // fit to a newly loaded field
+  // fit to a newly loaded field; with no field yet, start on the whole US
+  const firstFit = useRef(true);
   useEffect(() => {
     const m = map.current!, g = p.g;
+    if (firstFit.current && p.boundary.length < 3) { firstFit.current = false; m.setView([39.5, -96.5], 5); return; }
+    firstFit.current = false;
     const pts = p.boundary.length >= 3 ? p.boundary : [[g.x0, g.yTop], [g.x0 + g.w * g.cell, g.yTop - g.h * g.cell]] as Pt[];
     m.fitBounds(L.latLngBounds(pts.map(toLL)), { padding: [20, 20] });
   }, [p.fitKey]);

@@ -101,7 +101,7 @@ function zoneCentres(zone: Int8Array, n: number, w: number) {
 export default function App() {
   const init = useMemo(sampleDataset, []);
   const [ds, setDs] = useState<Dataset>(init.ds);
-  const [boundary, setBoundary] = useState<Pt[]>(init.boundary);
+  const [boundary, setBoundary] = useState<Pt[]>([]); // open on an empty map: the user finds and draws their own field
   const [sectionLines, setSectionLines] = useState<Pt[][]>([]);
   const [strips, setStrips] = useState(1);
   const [stripAxis, setStripAxis] = useState<'ns' | 'ew'>('ns');
@@ -637,6 +637,7 @@ export default function App() {
                   <button className={mode === 'profile' ? 'on-out' : ''} onClick={() => { setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); }}><span className="ti">⟋</span> Draw elevation profile</button>
                   <button className={mode === 'boundary' ? 'on-out' : ''} onClick={() => { setBoundary([]); setSectionLines([]); setMode('boundary'); }}><span className="ti">⬚</span> Draw field area</button>
                   <label className="tool-file"><span className="ti">⇪</span> Import boundary<input type="file" accept=".kml,.geojson,.json,.zip" onChange={(e) => e.target.files?.[0] && onBoundaryFile(e.target.files[0])} /></label>
+                  {!closed && mode !== 'boundary' && <button onClick={() => { const s = sampleDataset(); setDs(s.ds); setBoundary(s.boundary); setSectionLines([]); setMode('none'); }}><span className="ti">◫</span> Load sample field</button>}
                 </div>
               ))}
 
@@ -944,7 +945,7 @@ export default function App() {
           )}
           <div className="br-stack">
             <div className="unit-tog"><button className={unitSys === 'us' ? 'on' : ''} onClick={() => setUnitSys('us')}>Imperial</button><button className={unitSys === 'metric' ? 'on' : ''} onClick={() => setUnitSys('metric')}>Metric</button></div>
-            {flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
+            {closed && flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
             {warn && warn.level !== 'ok' && <div className="flown warn-pill" title={warn.message}>{Number.isFinite(warn.years) ? `${warn.years.toFixed(1)} years old` : ds.source === 'global' ? 'Not lidar' : 'Date unknown'}</div>}
           </div>
 
