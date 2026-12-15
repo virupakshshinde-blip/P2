@@ -25,7 +25,7 @@ import { tileLayout, tileCost, tileGeoJson, EXAMPLE_PRICE_PER_FT, targetedLayout
 import { SAMPLE_DEM } from './data/sampleDem';
 import type { Map as LMap } from 'leaflet';
 import { MapView, DrawMode, Basemap, geocode, suggest, Place, TILE_COLOURS } from './ui/MapView';
-import { lidarRange } from './ui/lidarLayer';
+import { lidarRange, lidarAt } from './ui/lidarLayer';
 import { View3D } from './ui/View3D';
 import { Layer, renderImage, Rendering, RENDERINGS, renderingLayer, shadeArray, Sun, DEFAULT_SUN } from './ui/render';
 
@@ -181,6 +181,7 @@ export default function App() {
   const [flowOn, setFlowOn] = useState(false);
   const [leveeStyle, setLeveeStyle] = useState<'curved' | 'straight'>('curved');
   const [leveeMore, setLeveeMore] = useState(false);
+  const [pondMore, setPondMore] = useState(false);
   const [well, setWell] = useState<Pt | null>(null);
   const [tilePattern, setTilePattern] = useState<'parallel' | 'herringbone' | 'targeted' | 'custom'>('targeted');
   const [tileSoil, setTileSoil] = useState('Silt loam');
@@ -191,6 +192,7 @@ export default function App() {
   const [open, setOpen] = useState<Record<string, boolean>>({ map: true, tools: true, layers: true });
   const [collapsed, setCollapsed] = useState(false);
   const [sugg, setSugg] = useState<Place[]>([]);
+  const picked = useRef(''); // the place last searched or picked: don't offer suggestions for it again
   const [legendOpen, setLegendOpen] = useState(true);
   const [help, setHelp] = useState(false);
   const mapRef = useRef<LMap | null>(null);
@@ -235,7 +237,21 @@ export default function App() {
     return leveeStyle === 'straight' ? ls.map((l) => ({ ...l, pts: simplify(l.pts, 25) })) : ls;
   }, [leveeOn, mask, leveeSrc, design, g, leveeDrop, leveeStyle]);
   const leveeLen = levees.reduce((s, l) => s + l.length, 0);
-  const prof = useMemo(() => (profileLine.length >= 2 ? profile(g, design?.surface ?? null, profileLine, Math.max(g.cell, 1)) : null), [g, design, profileLine]);
+  // off the loaded field, read the ground from the map-wide lidar layer (refreshed as its tiles arrive)
+  const [lidarTick, setLidarTick] = useState(0);
+  useEffect(() => {
+    if (profileLine.length < 2) return;
+    const on = () => setLidarTick((t) => t + 1);
+    window.addEventListener('lidar-tile', on);
+    return () => window.removeEventListener('lidar-tile', on);
+  }, [profileLine.length]);
+  const prof = useMemo(() => {
+    if (profileLine.length < 2) return null;
+    const len = profileLine.slice(1).reduce((s2, p, k) => s2 + Math.hypot(p[0] - profileLine[k][0], p[1] - profileLine[k][1]), 0);
+    const pts = profile(g, design?.surface ?? null, profileLine, Math.max(g.cell, 1, len / 1500));
+    for (const q of pts) if (Number.isNaN(q.ground)) { const [lon, lat] = utmToLonLat(q.x, q.y, ds.zone); q.ground = lidarAt(lat, lon); }
+    return pts;
+  }, [g, design, profileLine, ds.zone, lidarTick]);
   const profStats = prof ? profileStats(prof) : null;
   const pond = useMemo(() => {
     if (pondType === 'valley' && pondLine.length >= 2) {
@@ -286,12 +302,14 @@ export default function App() {
   const bigPonds = drainage.ponds.filter((p) => p.area >= 100);
   const pondVol = drainage.ponds.reduce((s, p) => s + p.volume, 0);
 
+  // like a paper map: past ~40 lines across the field, existing-ground contours turn into a solid smear
+  const tooDense = (zs.max - zs.min) / interval > 40;
   const segs = useMemo(() => {
     const m = mask && maskCount ? mask : undefined;
-    if (layer === 'cutfill' && cutfill) return contExisting ? contours(g.z, g.w, g.h, contourLevels(zs.min, zs.max, interval), m) : [];
+    if (layer === 'cutfill' && cutfill) return contExisting && !tooDense ? contours(g.z, g.w, g.h, contourLevels(zs.min, zs.max, interval), m) : [];
     if (rendering === 'contour2' || rendering === 'contour5') return contours(g.z, g.w, g.h, contourLevels(zs.min, zs.max, (rendering === 'contour2' ? 2 : 5) * 0.3048), m);
     return [];
-  }, [layer, cutfill, g, mask, maskCount, zs.min, zs.max, interval, rendering, contExisting]);
+  }, [layer, cutfill, g, mask, maskCount, zs.min, zs.max, interval, rendering, contExisting, tooDense]);
   const segsDesign = useMemo(() => (layer === 'cutfill' && design && contDesign ? contours(design.surface, g.w, g.h, contourLevels(zs.min, zs.max, interval), mask ?? undefined) : []), [layer, design, contDesign, g, zs.min, zs.max, interval, mask]);
 
   // error band, recomputed (debounced) when the design inputs change
@@ -355,7 +373,7 @@ export default function App() {
       const m = 30;
       const x0 = Math.floor(Math.min(...xs) - m), x1 = Math.ceil(Math.max(...xs) + m), y0 = Math.floor(Math.min(...ys) - m), y1 = Math.ceil(Math.max(...ys) + m);
       const cells1 = (x1 - x0) * (y1 - y0);
-      const cell = cells1 <= 400_000 ? 1 : cells1 <= 1_600_000 ? 2 : cells1 <= 3_600_000 ? 3 : 5;
+      const cell = cells1 <= 400_000 ? 1 : cells1 <= 1_600_000 ? 2 : cells1 <= 3_600_000 ? 3 : Math.ceil(Math.sqrt(cells1 / 1_500_000)); // big areas: coarser cells, about 1.5 M of them
       const got = await loadElevation(lon, lat, x0, y0, x1, y1, zone, epsg, cell, (s) => setMsg(`Loading ${SOURCE_LABEL[s]} for this field…`));
       const grid = got.grid, lidar = got.info;
       setDs({ name: name || `Field at ${lat.toFixed(4)}, ${lon.toFixed(4)}`, g: grid, epsg, zone, source: got.source, lidar, key: `live-${dsCounter++}` });
@@ -413,12 +431,13 @@ export default function App() {
 
   useEffect(() => {
     const q = query.trim();
-    if (q.length < 3 || /^-?\d/.test(q)) { setSugg([]); return; }
-    const t = setTimeout(() => { suggest(q).then(setSugg).catch(() => setSugg([])); }, 350);
+    if (q.length < 3 || /^-?\d/.test(q) || q === picked.current) { setSugg([]); return; }
+    const t = setTimeout(() => { suggest(q).then((r) => { if (picked.current !== q) setSugg(r); }).catch(() => setSugg([])); }, 350);
     return () => clearTimeout(t);
   }, [query]);
   async function onSearch() {
     setSugg([]);
+    picked.current = query.trim();
     if (!query.trim()) return;
     try {
       const r = await geocode(query);
@@ -545,8 +564,16 @@ export default function App() {
   const fitToView = () => {
     const m = mapRef.current;
     const r = m && lidarOp > 0 && lidarLayerOn ? lidarRange(m.getBounds(), Math.min(16, Math.round(m.getZoom()))) : null;
-    setRange(r ?? [zs.min, zs.max]);
+    setRange(r ?? (closed ? [zs.min, zs.max] : [225 * 0.3048, 250 * 0.3048]));
   };
+  // keep the map scale in the bottom-right stack, above Imperial/Metric, so the two never overlap
+  useEffect(() => {
+    const t = setInterval(() => {
+      const sc = document.querySelector('.leaflet-control-scale'), st = document.querySelector('.br-stack');
+      if (sc && st) { if (sc.parentElement !== st) st.prepend(sc); clearInterval(t); }
+    }, 200);
+    return () => clearInterval(t);
+  }, []);
   const fitRef = useRef(fitToView); fitRef.current = fitToView;
   useEffect(() => {
     if (!autoFit) return;
@@ -601,7 +628,7 @@ export default function App() {
                     </div>
                     <button onClick={onSearch}>Go</button>
                     {sugg.length > 0 && (
-                      <ul className="sugg">{sugg.map((q) => <li key={q.name}><button onClick={() => { setQuery(q.name.split(',')[0]); setSugg([]); setGoto({ lat: q.lat, lon: q.lon, z: q.zoom, key: Date.now() }); }}>{q.name}</button></li>)}</ul>
+                      <ul className="sugg">{sugg.map((q) => <li key={q.name}><button onClick={() => { picked.current = q.name.split(',')[0]; setQuery(q.name.split(',')[0]); setSugg([]); setGoto({ lat: q.lat, lon: q.lon, z: q.zoom, key: Date.now() }); }}>{q.name}</button></li>)}</ul>
                     )}
                   </div>
                   <div className="lbl">Rendering</div>
@@ -704,6 +731,7 @@ export default function App() {
                               {(U.sys === 'us' ? [0.1, 0.2, 0.25, 0.5, 1] : [0.03, 0.05, 0.1, 0.2, 0.5].map((v) => v / 0.3048)).map((f) => +(f * 0.3048).toFixed(4)).map((v) => <option key={v} value={v}>{U.sys === 'us' ? `${(v / 0.3048).toFixed(2)} ft` : `${Math.round(v * 100)} cm`}</option>)}
                             </select></div>
                           <div className="row-sb small"><label><input type="checkbox" checked={contExisting} onChange={(e) => setContExisting(e.target.checked)} /> Existing</label><label><input type="checkbox" checked={contDesign} onChange={(e) => setContDesign(e.target.checked)} /> Design</label></div>
+                          {contExisting && tooDense && <p className="small muted">Existing contours are too dense at {U.depth(interval)}. Try a larger interval.</p>}
                           {designRes.err && <p className="small warn">{designRes.err}</p>}
                           <button className="more" onClick={() => setCfMore(!cfMore)}>{cfMore ? '▾' : '▸'} More options</button>
                           {cfMore && <div className="extras">          {P('sections', 'Sections', (
@@ -842,18 +870,15 @@ export default function App() {
                           <div className="seg2 wide"><button className={pondType === 'ring' ? 'on' : ''} onClick={() => { setPondType('ring'); setPondLine([]); }}>Ring dam</button><button className={pondType === 'valley' ? 'on' : ''} onClick={() => { setPondType('valley'); setPondLine([]); }}>Valley dam</button></div>
                           <button className="green big" onClick={() => { setPondLine([]); setMode(mode === 'pond' ? 'none' : 'pond'); }}>{mode === 'pond' ? 'Cancel' : pondType === 'valley' ? 'Draw the dam' : 'Draw the ring'}</button>
                           <p className="small muted center">Estimate only. Dams and big reservoirs need engineering and often a state permit.</p>
-                          <div className="row wrap">
-                {mode === 'pond' ? <button className="primary" onClick={() => setMode('none')}>Cancel drawing</button> : <button onClick={() => { setPondLine([]); setMode('pond'); }}>{pondType === 'valley' ? 'Draw the dam' : 'Draw the reservoir'}</button>}
-                {pondLine.length > 0 && <button onClick={() => setPondLine([])}>Clear</button>}
-              </div>
-              <div className="row wrap">
+              <button className="more" onClick={() => setPondMore(!pondMore)}>{pondMore ? '▾' : '▸'} More options</button>
+              {pondMore && <div className="row wrap">
                 {pondType === 'valley'
                   ? <label>Dam height <input type="number" min={0.5} step={0.5} value={+(U.sys === 'us' ? damHeight / 0.3048 : damHeight).toFixed(1)} onChange={(e) => setDamHeight(U.toMetres(+e.target.value || 1))} /> {U.distUnit}</label>
                   : <label>Dig depth <input type="number" min={0.3} step={0.5} value={+(U.sys === 'us' ? pitDig / 0.3048 : pitDig).toFixed(1)} onChange={(e) => setPitDig(U.toMetres(+e.target.value || 1))} /> {U.distUnit}</label>}
                 <label>Top width <input type="number" min={1} step={1} value={+(U.sys === 'us' ? damTop / 0.3048 : damTop).toFixed(1)} onChange={(e) => setDamTop(U.toMetres(+e.target.value || 3))} /> {U.distUnit}</label>
                 <label>Side slope <input type="number" min={1} max={6} step={0.5} value={damSlope} onChange={(e) => setDamSlope(+e.target.value || 3)} /> : 1</label>
                 <label>Freeboard <input type="number" min={0} step={0.5} value={+(U.sys === 'us' ? freeboard / 0.3048 : freeboard).toFixed(1)} onChange={(e) => setFreeboard(U.toMetres(+e.target.value))} /> {U.distUnit}</label>
-              </div>
+              </div>}
               {pond?.kind === 'valley' && (Number.isNaN(pond.r.level) ? <p className="small warn">No water would stand against this dam. Draw it across a draw, from bank to bank.</p> : (
                 <table className="mini"><tbody>
                   <tr><th>Holds</th><td><b>{acft(pond.r.storage)}</b> over {U.area(pond.r.area)} {U.areaUnit}, up to {U.depth(pond.r.maxDepth)} deep</td></tr>
@@ -952,7 +977,7 @@ export default function App() {
           {(mode === 'profile' || prof) && (
             <div className="profile-strip">
               <div className="row-sb">
-                <span className="small">{prof && profStats ? `Profile ${U.dist(profStats.length)} · overall grade ${profStats.grade.toFixed(3)}% · steepest ${profStats.steepest.toFixed(2)}% · ${U.elev(profStats.min)} to ${U.elev(profStats.max)}` : profileLine.length ? 'Reading lidar along the line…' : 'Tap the map to start the profile.'}</span>
+                <span className="small">{prof && profStats ? `Profile ${U.dist(profStats.length)} · overall grade ${profStats.grade.toFixed(3)}% · steepest ${profStats.steepest.toFixed(2)}% · ${U.elev(profStats.min)} to ${U.elev(profStats.max)}` : profileLine.length ? (prof && prof.length ? 'No lidar along this line. Turn on the lidar layer and zoom in so it loads, then try again.' : 'Reading lidar along the line…') : 'Tap the map to start the profile.'}</span>
                 <span className="row">
                   <button onClick={() => setMode('profile')}>Add points</button>
                   <button disabled={!prof} onClick={() => prof && save('p2-profile.csv', ['distance_m,easting_m,northing_m,ground_m,design_m,cut_fill_m', ...prof.map((q) => [q.d.toFixed(2), q.x.toFixed(2), q.y.toFixed(2), q.ground.toFixed(3), Number.isNaN(q.design) ? '' : q.design.toFixed(3), Number.isNaN(q.design) ? '' : (q.ground - q.design).toFixed(3)].join(','))].join('\n'), 'text/csv')}>Save CSV</button>

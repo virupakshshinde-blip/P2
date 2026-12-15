@@ -127,6 +127,17 @@ export function View3D({ g, mask, design, cutfill, units: U, onBack, start }: Pr
       cols[k * 3] = (c[0] / 255) * dim; cols[k * 3 + 1] = (c[1] / 255) * dim; cols[k * 3 + 2] = (c[2] / 255) * dim;
     }
     ground.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    // show the field only: drop every triangle with a corner outside it
+    if (sim.mask) {
+      const m = sim.mask, idx: number[] = [];
+      for (let j = 0; j < H - 1; j++)
+        for (let i = 0; i < W - 1; i++) {
+          const a = j * W + i, b = a + 1, c = a + W, d = c + 1;
+          if (m[a] && m[c] && m[b]) idx.push(a, c, b);
+          if (m[c] && m[d] && m[b]) idx.push(c, d, b);
+        }
+      if (idx.length) ground.setIndex(idx);
+    }
     ground.computeVertexNormals();
     scene.add(new THREE.Mesh(ground, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
 

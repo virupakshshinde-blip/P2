@@ -10,6 +10,7 @@ import type { Units } from '../core/units';
 import type { Levee } from '../core/levees';
 import { lonLatToUtm, utmToLonLat } from '../core/utm';
 import { renderImage, RenderInput } from './render';
+import { pointElevation } from '../core/sources';
 import { makeLidarLayer, repaint, lidarAt, LidarStyle } from './lidarLayer';
 
 export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile' | 'pond' | 'tile' | 'ditch' | 'dam' | 'culvert' | 'drain' | 'well';
@@ -173,17 +174,32 @@ export function MapView(p: MapViewProps) {
     stakeLayer.current = L.layerGroup().addTo(m);
     map.current = m;
     m.on('moveend', () => setMoves((v) => v + 1));
+    let idle = 0, seq = 0;
     m.on('mousemove', (e: L.LeafletMouseEvent) => {
       const v = heightAt(e.latlng), [x, y] = toUtm(e.latlng), extra = live.current.fieldInfo(x, y);
-      setHover(`${v === v ? fmtElev(v) : 'no lidar here'} · ${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}${extra ? ' · ' + extra : ''}`);
+      const where = `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}${extra ? ' · ' + extra : ''}`;
+      setHover(`${v === v ? fmtElev(v) : '…'} · ${where}`);
+      clearTimeout(idle);
+      if (v === v) return;
+      // nothing loaded under the cursor: ask the elevation services once the mouse rests
+      const mine = ++seq, { lat, lng } = e.latlng;
+      idle = window.setTimeout(() => pointElevation(lat, lng).then((r) => { if (mine === seq) setHover(`${r.z === r.z ? fmtElev(r.z) + (r.lidar ? '' : ' (terrain)') : 'no elevation here'} · ${where}`); }), 300);
     });
     m.on('mouseout', () => setHover(''));
     m.on('click', (e: L.LeafletMouseEvent) => {
       const q = live.current, pt = toUtm(e.latlng);
-      if (q.mode === 'boundary') q.onBoundary([...q.boundary, pt]);
-      else if (LINE_MODES.includes(q.mode)) setDraft((d) => [...d, pt]);
+      // a double-click also sends two clicks on the same spot: don't add those as extra corners
+      const tol = (4 * 156543.03 * Math.cos((e.latlng.lat * Math.PI) / 180)) / 2 ** m.getZoom(); // 4 screen pixels, in metres
+      const same = (a?: Pt) => !!a && Math.hypot(a[0] - pt[0], a[1] - pt[1]) < tol;
+      if (q.mode === 'boundary') { if (!same(q.boundary[q.boundary.length - 1])) q.onBoundary([...q.boundary, pt]); }
+      else if (LINE_MODES.includes(q.mode)) setDraft((d) => (same(d[d.length - 1]) ? d : [...d, pt]));
       else if (q.mode === 'drain' || q.mode === 'well') q.onEditLine(q.mode, [pt]);
-      else if (q.mode === 'none') { const v = heightAt(e.latlng); if (v === v) setPins((ps) => [...ps.slice(-9), { lat: e.latlng.lat, lon: e.latlng.lng, z: v }]); }
+      else if (q.mode === 'none') {
+        const { lat, lng } = e.latlng, v = heightAt(e.latlng);
+        const add = (z: number) => setPins((ps) => [...ps.slice(-9), { lat, lon: lng, z }]);
+        if (v === v) add(v);
+        else pointElevation(lat, lng).then((r) => { if (r.z === r.z) add(r.z); });
+      }
     });
     m.on('contextmenu', () => { if (live.current.mode === 'none') setPins([]); });
     m.on('dblclick', () => {
@@ -245,11 +261,11 @@ export function MapView(p: MapViewProps) {
     m.getContainer().classList.toggle('blend', p.blend);
   }, [p.blend]);
 
-  // fit to a newly loaded field; with no field yet, start on the whole US
+  // fit to a newly loaded field; with no field yet, start on the whole world
   const firstFit = useRef(true);
   useEffect(() => {
     const m = map.current!, g = p.g;
-    if (firstFit.current && p.boundary.length < 3) { firstFit.current = false; m.setView([39.5, -96.5], 5); return; }
+    if (firstFit.current && p.boundary.length < 3) { firstFit.current = false; m.setView([30, -30], 3); return; }
     firstFit.current = false;
     const pts = p.boundary.length >= 3 ? p.boundary : [[g.x0, g.yTop], [g.x0 + g.w * g.cell, g.yTop - g.h * g.cell]] as Pt[];
     m.fitBounds(L.latLngBounds(pts.map(toLL)), { padding: [20, 20] });
