@@ -458,7 +458,7 @@ export default function App() {
               <Legend layer={layer} zmin={zs.min} zmax={zs.max} cfRange={cfRange} U={U} />
             </>
           )}
-          {tab === '3d' && <View3D g={g} mask={mask} design={design?.surface ?? null} cutfill={cutfill} />}
+          {tab === "3d" && <View3D g={g} mask={mask} design={design?.surface ?? null} cutfill={cutfill} units={U} />}
         </div>
 
         <aside>

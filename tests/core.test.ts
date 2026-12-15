@@ -3,7 +3,6 @@ import { Grid, polygonMask, polygonArea, pointInPolygon, sample, decodeSample } 
 import { fitPlane, balancePlane, earthwork, slopeSummary } from '../src/core/plane';
 import { contours, contourLevels } from '../src/core/contours';
 import { priorityFlood, analyseDrainage } from '../src/core/drainage';
-import { createRain, stepRain, storedVolume } from '../src/core/rain';
 import { parseSurveyCsv, idwGrid, compareToGrid, convexHull } from '../src/core/survey';
 import { volumeBand } from '../src/core/uncertainty';
 import { ageWarning, parseIndex } from '../src/core/lidarDate';
@@ -101,18 +100,6 @@ describe('drainage', () => {
     expect(d.ponds.length).toBe(0);
     const total = Array.from({ length: h }, (_, j) => d.accum[j * w]).reduce((s, v) => s + v, 0);
     expect(total).toBe(w * h);
-  });
-});
-
-describe('rain model', () => {
-  it('conserves mass and ponds water in a bowl', () => {
-    const w = 21, h = 21, z = new Float32Array(w * h);
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) z[j * w + i] = 0.01 * ((i - 10) ** 2 + (j - 10) ** 2);
-    const s = createRain(z, w, h, 1);
-    for (let t = 0; t < 400; t++) stepRain(s, 10, 1e-5, 2e-6);
-    const balance = s.rained - s.infiltrated - s.runoff - storedVolume(s);
-    expect(Math.abs(balance)).toBeLessThan(1e-3 * s.rained);
-    expect(s.water[10 * w + 10]).toBeGreaterThan(s.water[0]);
   });
 });
 
@@ -353,5 +340,35 @@ describe('projects and boundary import', () => {
     expect(l.map((q) => q.name)).toEqual(['A', 'B']);
     expect(l[0].ratio).toBe(1.3);
     expect(deleteProject('A', store).map((q) => q.name)).toEqual(['B']);
+  });
+});
+
+// ---- shallow-water rain model ----
+import { simulateFlow, coarsen } from '../src/core/flow';
+
+describe('shallow-water flow', () => {
+  it('conserves water on a sloping field and drains it off the low edge', () => {
+    const g = makeGrid(40, 30, (x) => 10 - 0.005 * x, 2);
+    const r = simulateFlow({ z: g.z, w: g.w, h: g.h, cell: 2, rainMmH: 50, stormMin: 30, durationMin: 90, soakMmH: 2, frameEverySec: 300 });
+    const balance = r.stored + r.soaked + r.runoff;
+    expect(Math.abs(balance - r.rained) / r.rained).toBeLessThan(1e-6);
+    expect(r.runoff).toBeGreaterThan(0.5 * r.rained);
+    expect(r.peakQ).toBeGreaterThan(0);
+    expect(r.peakT).toBeLessThanOrEqual(30 * 60 + 600);
+  });
+  it('holds water in a bowl', () => {
+    const g = makeGrid(30, 30, (x, y) => 5 + 0.002 * ((x - 30) ** 2 + (y + 30) ** 2), 2);
+    const r = simulateFlow({ z: g.z, w: g.w, h: g.h, cell: 2, rainMmH: 40, stormMin: 30, durationMin: 60, soakMmH: 0 });
+    expect(r.runoff / r.rained).toBeLessThan(0.05);
+    expect(Math.abs(r.stored + r.runoff - r.rained) / r.rained).toBeLessThan(1e-6);
+    expect(r.endWetArea).toBeGreaterThan(0);
+    // deepest water at the bottom of the bowl
+    let km = 0; r.maxDepth.forEach((v, k) => { if (v > r.maxDepth[km]) km = k; });
+    expect(Math.abs((km % 30) - 14.5)).toBeLessThan(2.5);
+  });
+  it('coarsens a grid and its mask', () => {
+    const c = coarsen(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]), 4, 4, 2, new Uint8Array([1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]));
+    expect(Array.from(c.z)).toEqual([3.5, 5.5, 11.5, 13.5]);
+    expect(Array.from(c.mask)).toEqual([1, 0, 1, 1]);
   });
 });
