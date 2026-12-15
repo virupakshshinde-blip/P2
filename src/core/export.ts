@@ -50,7 +50,8 @@ export function summaryLines(s: Summary): [string, string][] {
     ['Average cut depth', `${((s.work.cut / s.work.area) * 100).toFixed(1)} cm over the field`],
     ['Max cut / fill', `${(s.work.maxCut * 100).toFixed(0)} cm / ${(s.work.maxFill * 100).toFixed(0)} cm`],
   ];
-  if (s.planes.length === 1) lines.push(['Design slope', slope(s.planes[0])]);
+  if (s.planes.length === 0) lines.push(['Design', 'Optimised custom surface (not a plane)']);
+  else if (s.planes.length === 1) lines.push(['Design slope', slope(s.planes[0])]);
   else {
     s.planes.forEach((p, n) => lines.push([`Plane ${n + 1} slope`, slope(p)]));
     lines.push(['Largest step between planes', `${(s.maxStep * 100).toFixed(0)} cm`]);

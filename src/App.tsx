@@ -6,7 +6,7 @@ import { analyseDrainage, watersheds, applyEdits, EditKind, DI, DJ } from './cor
 import { volumeBand, Band, QL_RMSE } from './core/uncertainty';
 import { parseSurveyCsv, idwGrid, compareToGrid, templateFor, convexHull } from './core/survey';
 import { ageWarning, LidarInfo } from './core/lidarDate';
-import { loadElevation, SOURCE_LABEL } from './core/sources';
+import { loadElevation, SOURCE_LABEL, inConus, inUsOther } from './core/sources';
 import { lonLatToUtm, utmToLonLat, utmZoneFor, utmEpsg } from './core/utm';
 import { gridCsv, boundaryGeoJson, Summary } from './core/export';
 import { zoneIds, designZones, cutFillFromSurface } from './core/zones';
@@ -15,6 +15,12 @@ import { stakeGrid, stakesCsv } from './core/stakes';
 import { haulEstimate, haulCost } from './core/haul';
 import { fetchSoil, textureClass, suggestedRatio, Texture, TEXTURE_CLASSES } from './core/soil';
 import { asciiGrid, landXml, laserSheet } from './core/machine';
+import { optimiseSurface, OptOptions } from './core/optimise';
+import { designDxf } from './core/dxf';
+import { designShapefiles } from './core/shp';
+import { dataQuality } from './core/quality';
+import { drainageReportPdf } from './ui/drainReport';
+import BandWorker from './ui/bandWorker?worker&inline';
 import { units as makeUnits, UnitSystem } from './core/units';
 import { listProjects, saveProject, deleteProject, ringsFromFile, SavedProject, LonLat } from './core/project';
 import { cutSheetPdf } from './core/report';
@@ -114,6 +120,12 @@ export default function App() {
   const [unitSys, setUnitSys] = useState<UnitSystem>('us');
   const U = useMemo(() => makeUnits(unitSys), [unitSys]);
   const [ratio, setRatio] = useState(1.2);
+  const [designKind, setDesignKind] = useState<'plane' | 'optimised'>('plane');
+  const [optMinPct, setOptMinPct] = useState(0.1); // least fall, %
+  const [optMaxPct, setOptMaxPct] = useState(2); // steepest grade, %
+  const [optDetail, setOptDetail] = useState<'fine' | 'normal' | 'smooth'>('normal');
+  const [optOutlet, setOptOutlet] = useState<'edge' | 'lowest'>('edge');
+  const [drainBusy, setDrainBusy] = useState('');
   const [balance, setBalance] = useState<'section' | 'field'>('section');
   const [slopeMode, setSlopeMode] = useState<'best' | 'fixed'>('best');
   const [fixE, setFixE] = useState(0);
@@ -189,7 +201,7 @@ export default function App() {
   const [contExisting, setContExisting] = useState(true);
   const [contDesign, setContDesign] = useState(true);
   const [cfMore, setCfMore] = useState(false);
-  const [open, setOpen] = useState<Record<string, boolean>>({ map: true, tools: true, layers: true });
+  const [open, setOpen] = useState<Record<string, boolean>>({ map: true, tools: true, layers: true, quality: true });
   const [collapsed, setCollapsed] = useState(false);
   const [sugg, setSugg] = useState<Place[]>([]);
   const picked = useRef(''); // the place last searched or picked: don't offer suggestions for it again
@@ -218,12 +230,28 @@ export default function App() {
     return { zone: zoneIds(g, mask, strips, stripAxis), n: strips, balance };
   }, [g, mask, maskCount, sectionLines, strips, stripAxis, balance]);
 
+  const optOpts = useMemo((): OptOptions | null => {
+    if (designKind !== 'optimised' || !mask) return null;
+    const side = Math.sqrt(maskCount * g.cell * g.cell);
+    const spacing = Math.min(60, Math.max(10, side / 20)) * { fine: 0.6, normal: 1, smooth: 1.8 }[optDetail];
+    return { spacing: Math.max(spacing, 3 * g.cell), minSlope: optMinPct / 100, maxSlope: Math.max(optMaxPct, optMinPct * 2) / 100, outlet: optOutlet, ratio };
+  }, [designKind, mask, maskCount, g.cell, optDetail, optMinPct, optMaxPct, optOutlet, ratio]);
+  const optRes = useMemo(() => {
+    if (!optOpts || !mask || maskCount < 10) return null;
+    try { return { r: optimiseSurface(g, mask, optOpts), err: '' }; } catch (e) { return { r: null, err: (e as Error).message }; }
+  }, [optOpts, g, mask, maskCount]);
   const designRes = useMemo(() => {
     if (!mask || !zoneInfo) return { d: null, err: '' };
+    if (designKind === 'optimised') {
+      const r = optRes?.r;
+      if (!r) return { d: null, err: optRes?.err ?? '' };
+      const zone = new Int8Array(mask.length).map((_, k) => (mask[k] ? 0 : -1));
+      return { d: { planes: [], zone, n: 1, surface: r.surface, work: r.work, maxStep: 0, perZone: [r.work] }, err: '' };
+    }
     try {
       return { d: designZones(g, mask, zoneInfo.zone, zoneInfo.n, ratio, slopeMode === 'fixed' ? { sx: fixE / 100, sy: fixN / 100 } : null, 40, balance), err: '' };
     } catch (e) { return { d: null, err: (e as Error).message }; }
-  }, [g, mask, zoneInfo, ratio, slopeMode, fixE, fixN, balance]);
+  }, [g, mask, zoneInfo, ratio, slopeMode, fixE, fixN, balance, designKind, optRes]);
   const design = designRes.d;
 
   const cutfill = useMemo(() => (design && mask ? cutFillFromSurface(g, mask, design.surface) : null), [g, mask, design]);
@@ -314,19 +342,23 @@ export default function App() {
   }, [layer, cutfill, g, mask, maskCount, zs.min, zs.max, interval, rendering, contExisting, tooDense]);
   const segsDesign = useMemo(() => (layer === 'cutfill' && design && contDesign ? contours(design.surface, g.w, g.h, contourLevels(zs.min, zs.max, interval), mask ?? undefined) : []), [layer, design, contDesign, g, zs.min, zs.max, interval, mask]);
 
-  // error band, recomputed (debounced) when the design inputs change
+  // error band, recomputed (debounced, in a worker) when the design inputs change
   useEffect(() => {
     setBand(null);
     if (!mask || !zoneInfo) return;
     setBandBusy(true);
+    let wk: Worker | null = null;
     const t = setTimeout(() => {
-      try {
-        setBand(volumeBand(g, mask, ratio, { rmse, corrLen, runs: 24, fixedSlopes: slopeMode === 'fixed' ? { sx: fixE / 100, sy: fixN / 100 } : null, zones: zoneInfo }));
-      } catch { setBand(null); }
-      setBandBusy(false);
+      wk = new BandWorker();
+      wk.onmessage = (e: MessageEvent<{ band?: Band; error?: string }>) => { setBand(e.data.band ?? null); setBandBusy(false); wk?.terminate(); };
+      wk.onerror = () => { setBand(null); setBandBusy(false); wk?.terminate(); };
+      wk.postMessage({
+        g, mask, ratio, optimise: optOpts,
+        opt: { rmse, corrLen, runs: optOpts ? 12 : 24, fixedSlopes: slopeMode === 'fixed' ? { sx: fixE / 100, sy: fixN / 100 } : null, zones: zoneInfo },
+      });
     }, 600);
-    return () => { clearTimeout(t); setBandBusy(false); };
-  }, [g, mask, zoneInfo, ratio, rmse, corrLen, slopeMode, fixE, fixN]);
+    return () => { clearTimeout(t); wk?.terminate(); setBandBusy(false); };
+  }, [g, mask, zoneInfo, ratio, rmse, corrLen, slopeMode, fixE, fixN, optOpts]);
 
   const warn = ds.source === 'survey' ? null
     : ds.source === 'global' ? { years: NaN, level: 'very-old' as const, message: 'Worldwide terrain, not lidar (mostly 30 m, heights good to a few metres). Fine for a first look; do not price earthwork from it. Import a survey.' }
@@ -541,7 +573,51 @@ export default function App() {
     await save('p2-cut-sheet.pdf', blob, 'application/pdf');
   }
 
-  const sl = design && design.n === 1 ? slopeSummary(design.planes[0]) : null;
+  const sl = design && design.n === 1 && design.planes.length ? slopeSummary(design.planes[0]) : null;
+  const fileBase = (projectName || ds.name || 'p2').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) || 'p2';
+  function exportDxf() {
+    if (!design || !mask) return;
+    const step = Math.max(1, Math.round(Math.max(tinStep, 5 / g.cell)));
+    const r = designDxf(g, design.surface, mask, boundary, step, interval);
+    save(`${fileBase}-design.dxf`, r.dxf, 'application/dxf');
+    setMsg(`DXF: ${fmt(r.faces)} surface faces, ${fmt(r.contours)} contours at ${U.depth(interval)}, and the field boundary. UTM metres, EPSG:${ds.epsg}.`);
+  }
+  function exportShp() {
+    if (!design || !mask) return;
+    try {
+      const step = Math.max(1, Math.round(Math.max(tinStep, 5 / g.cell)));
+      const r = designShapefiles(g, design.surface, mask, boundary, step, ds.epsg, fileBase);
+      save(`${fileBase}-shapefiles.zip`, new Blob([r.zip as BlobPart], { type: 'application/zip' }));
+      setMsg(`Shapefiles: ${fmt(r.points)} design points (existing, design and cut in metres) and the boundary, zipped.`);
+    } catch (e) { setMsg(`Could not write the shapefiles (${(e as Error).message}).`); }
+  }
+  async function exportDrainReport() {
+    if (!design || !mask) return;
+    setDrainBusy('Starting…');
+    try {
+      const label = designKind === 'optimised' && optRes?.r
+        ? `optimised surface, least fall ${optRes.r.flattestPct.toFixed(2)}%, steepest ${optRes.r.steepestPct.toFixed(2)}%`
+        : design.n > 1 ? `${design.n} planes` : `plane, ${fallNow.pct.toFixed(3)}% toward ${fallNow.hdg.toFixed(0)}°`;
+      const blob = await drainageReportPdf({
+        g, mask, design: design.surface, fieldName: projectName || ds.name, location: centreLL ? `${centreLL[1].toFixed(5)}, ${centreLL[0].toFixed(5)}` : '',
+        designLabel: `${label}, cut:fill ${ratio.toFixed(2)}`, units: U, rainInH: 2, stormMin: 60, afterMin: 60, soil: 'C',
+        onProgress: (t, p) => setDrainBusy(`${t} ${Math.round(p * 100)}%`),
+      });
+      await save(`${fileBase}-drainage-before-after.pdf`, blob, 'application/pdf');
+    } catch (e) { setMsg(`Could not make the drainage report (${(e as Error).message}).`); }
+    setDrainBusy('');
+  }
+  const quality = useMemo(() => {
+    if (!closed || !mask || !maskCount || busy) return null;
+    let gaps = 0;
+    for (let k = 0; k < mask.length; k++) if (mask[k] && Number.isNaN(g.z[k])) gaps++;
+    const ll = centreLL;
+    return dataQuality({
+      source: ds.source, lidar: ds.lidar, inUs: !!ll && (inConus(ll[0], ll[1]) || inUsOther(ll[0], ll[1])), cell: g.cell,
+      gapShare: gaps / maskCount, rmse, band: band ? { cutP05: band.cutP05, cutP95: band.cutP95, cutMean: band.cutMean } : null,
+      fmtDepth: (m) => U.depth(m), fmtVol: (v) => U.vol(v), volUnit: U.volUnit,
+    });
+  }, [closed, mask, maskCount, busy, g, ds.source, ds.lidar, centreLL?.[0], centreLL?.[1], rmse, band, U]);
   const bandText = band ? `${U.vol(band.cutP05)}–${U.vol(band.cutP95)}` : bandBusy ? 'working…' : '—';
   const P = (id: string, title: string, body: React.ReactNode, sub?: string) => (
     <section className={`panel ${panel === id ? 'open' : ''}`}>
@@ -702,11 +778,18 @@ export default function App() {
                           {edits.length > 0 && <div className="row-sb small"><span>{edits.length} change{edits.length > 1 ? 's' : ''} to the ground</span><span><button className="link" onClick={() => setEdits((e) => e.slice(0, -1))}>Undo</button> · <button className="link" onClick={() => setEdits([])}>Clear</button></span></div>}
                           {flowOn && bigPonds.length > 0 && <ol className="ponds small">{bigPonds.slice(0, 5).map((q, n) => <li key={q.id}>P{n + 1}: {U.area(q.area)} {U.areaUnit}, up to {U.depth(q.maxDepth)}</li>)}</ol>}
                           <button className="blue" onClick={() => setTab('3d')}>⬡ View in 3D</button>
+                          <button className="green" disabled={!design || !!drainBusy} title={design ? 'Rain on the existing ground and on the design, compared in a PDF' : 'Set up a design in Cut / Fill first'} onClick={exportDrainReport}>{drainBusy ? 'Working…' : '⇩ Before / after report (PDF)'}</button>
+                          {drainBusy && <p className="small muted">{drainBusy}</p>}
+                          {!drainBusy && design && <p className="small muted">2 in/h for an hour on {designKind === 'optimised' ? 'the optimised surface' : 'the plane design'} vs today's ground.</p>}
                         </div>
                       )}
 
                       {fieldTab === 'cutfill' && (
                         <div className="tabbody">
+                          <div className="seg2 wide" role="radiogroup" aria-label="Design type">
+                            <button className={designKind === 'plane' ? 'on' : ''} onClick={() => setDesignKind('plane')}>Plane</button>
+                            <button className={designKind === 'optimised' ? 'on' : ''} onClick={() => setDesignKind('optimised')}>Optimised</button>
+                          </div>
                           <div className="cf2">
                             <div><span>Cut</span><b className="cut mono">{design ? U.vol(design.work.cut) : '—'}</b><em>{U.volUnit}</em></div>
                             <div><span>Fill</span><b className="fill mono">{design ? U.vol(design.work.fill) : '—'}</b><em>{U.volUnit}</em></div>
@@ -719,6 +802,7 @@ export default function App() {
                             <tr><th>Error band (cut)</th><td className="mono">{bandText}</td></tr>
                           </tbody></table>
                           <button className="blue big" onClick={() => setTab('3d')}>⬡ View in 3D</button>
+                          {designKind === 'plane' ? (<>
                           <div className="row">
                             <button className={`green grow ${slopeMode === 'best' ? '' : 'dim'}`} onClick={() => setSlopeMode('best')}>Best fit</button>
                             {slopeMode === 'fixed' && <button className="icon sq" title="Back to best fit" onClick={() => setSlopeMode('best')}>↶</button>}
@@ -727,6 +811,19 @@ export default function App() {
                             <label className="stack"><span>Slope %</span><input type="number" step={0.01} value={+fallNow.pct.toFixed(3)} onChange={(e) => setSlopeHeading(+e.target.value, fallNow.hdg)} /></label>
                             <label className="stack"><span>Heading °</span><input type="number" step={1} value={+fallNow.hdg.toFixed(1)} onChange={(e) => setSlopeHeading(fallNow.pct, +e.target.value)} /></label>
                           </div>
+                          </>) : (<>
+                          <div className="range-row">
+                            <label className="stack"><span>Least fall %</span><input type="number" step={0.01} min={0} max={1} value={optMinPct} onChange={(e) => setOptMinPct(Math.min(1, Math.max(0, +e.target.value || 0)))} /></label>
+                            <label className="stack"><span>Steepest %</span><input type="number" step={0.1} min={0.1} max={10} value={optMaxPct} onChange={(e) => setOptMaxPct(Math.min(10, Math.max(0.1, +e.target.value || 2)))} /></label>
+                          </div>
+                          <div className="row-sb"><span className="small">Smoothness</span>
+                            <select value={optDetail} onChange={(e) => setOptDetail(e.target.value as 'fine' | 'normal' | 'smooth')}><option value="fine">Follows the ground</option><option value="normal">Normal</option><option value="smooth">Smooth</option></select>
+                            <button className="info" title="How closely the design bends with the ground. Smoother is easier to build but moves more dirt.">i</button></div>
+                          <div className="row-sb"><span className="small">Drains to</span>
+                            <select value={optOutlet} onChange={(e) => setOptOutlet(e.target.value as 'edge' | 'lowest')}><option value="edge">Any field edge</option><option value="lowest">One outlet (lowest edge)</option></select>
+                            <button className="info" title="Where water may leave. One outlet makes the whole field run to its lowest edge point, which usually needs more fill.">i</button></div>
+                          {optRes?.r && <p className="small muted">Custom surface from {optRes.r.nodes} control points every {U.dist(optRes.r.spacing)}. Steepest {optRes.r.steepestPct.toFixed(2)}%, least fall {optRes.r.flattestPct.toFixed(2)}%. Every spot drains{optRes.r.outlet ? ' to one outlet' : ' to the field edge'}.</p>}
+                          </>)}
                           <div className="row-sb"><span className="small">Cut : fill ratio</span><input type="number" step={0.05} min={0.5} max={3} value={ratio} onChange={(e) => setRatio(Math.min(3, Math.max(0.5, +e.target.value || 1)))} /></div>
                           <div className="row-sb"><span className="small">Contours</span>
                             <select value={interval} onChange={(e) => setIntervalM(+e.target.value)}>
@@ -734,6 +831,12 @@ export default function App() {
                             </select></div>
                           <div className="row-sb small"><label><input type="checkbox" checked={contExisting} onChange={(e) => setContExisting(e.target.checked)} /> Existing</label><label><input type="checkbox" checked={contDesign} onChange={(e) => setContDesign(e.target.checked)} /> Design</label></div>
                           {contExisting && tooDense && <p className="small muted">Existing contours are too dense at {U.depth(interval)}. Try a larger interval.</p>}
+                          <div className="row-sb"><span className="small">For the grader</span>
+                            <span className="row">
+                              <button disabled={!design} onClick={() => { if (design) { const r = landXml(g, design.surface, tinStep, ds.epsg); save(`${fileBase}-design.xml`, r.xml, 'application/xml'); setMsg(`LandXML: ${fmt(r.points)} points, ${fmt(r.faces)} triangles.`); } }}>LandXML</button>
+                              <button disabled={!design} onClick={exportDxf}>DXF</button>
+                              <button disabled={!design} onClick={exportShp}>SHP</button>
+                            </span></div>
                           {designRes.err && <p className="small warn">{designRes.err}</p>}
                           <button className="more" onClick={() => setCfMore(!cfMore)}>{cfMore ? '▾' : '▸'} More options</button>
                           {cfMore && <div className="extras">          {P('sections', 'Sections', (
@@ -822,8 +925,11 @@ export default function App() {
                 <button disabled={!design} onClick={() => { if (design) { const r = landXml(g, design.surface, tinStep, ds.epsg); save('p2-design.xml', r.xml, 'application/xml'); setMsg(`LandXML: ${fmt(r.points)} points, ${fmt(r.faces)} triangles.`); } }}>Design surface (LandXML)</button>
                 <button disabled={!design} onClick={() => design && save('p2-design.asc', asciiGrid(g, design.surface))}>Design grid (.asc)</button>
                 <button disabled={!cutfill} onClick={() => cutfill && save('p2-cutfill.asc', asciiGrid(g, cutfill.map((v) => -v)))}>Cut/fill grid (.asc)</button>
-                <button disabled={!design} onClick={() => design && save('p2-laser-setup.txt', laserSheet(design.planes, ds.epsg, projectName || ds.name))}>Laser setup sheet</button>
+                <button disabled={!design || !design.planes.length} title={design && !design.planes.length ? 'An optimised surface is not a plane: use LandXML or DXF' : ''} onClick={() => design && save('p2-laser-setup.txt', laserSheet(design.planes, ds.epsg, projectName || ds.name))}>Laser setup sheet</button>
+                <button disabled={!design} onClick={exportDxf}>Design DXF</button>
+                <button disabled={!design} onClick={exportShp}>Shapefiles (.zip)</button>
               </div>
+              <p className="muted small">Trimble Field Level II .gps files use a closed format with no public spec, so P2 does not write them. Load the LandXML or DXF into Trimble Business Center or WM-Form and send it to the display from there.</p>
               <p className="muted small">LandXML loads into Trimble, Topcon, Leica and most CAD tools (set the project to EPSG:{ds.epsg}). Grids are positive for cut. In the hosted demo you confirm each download.</p>
             </div>
           ))}
@@ -940,6 +1046,21 @@ export default function App() {
                 </section>
               )}
 
+              {quality && sec('quality', 'Data quality', (
+                <div className="dq-body">
+                  <ul className="dq-list">
+                    {quality.items.map((it) => (
+                      <li key={it.label} className={it.level}>
+                        <i aria-hidden="true" />
+                        <div><span className="small muted">{it.label}</span><b className="small">{it.value}</b>{it.note && <em className="small">{it.note}</em>}</div>
+                      </li>
+                    ))}
+                  </ul>
+                  {!band && bandBusy && <p className="small muted">Working out the yardage error…</p>}
+                  <p className="small">{quality.advice}</p>
+                </div>
+              ), <b className={`dq-badge ${quality.rating.toLowerCase()}`}>{quality.rating}</b>)}
+
               {sec('layers', 'Layers', (
                 <div className="checks">
                   <label><input type="checkbox" checked={blend} onChange={(e) => setBlend(e.target.checked)} /> Blend into imagery</label>
@@ -959,7 +1080,7 @@ export default function App() {
           </aside>
           {collapsed && <button className="csx-open" onClick={() => setCollapsed(false)}><span className="logo" aria-hidden>P2</span> ›</button>}
 
-          {closed && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} />}
+          {closed && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : undefined} />}
           {closed && !legendOpen && <button className="legend-open" onClick={() => setLegendOpen(true)}>Legend ‹</button>}
           {!closed && lidarOp > 0 && lidarLayerOn && <LegendCard layer="elevation" rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={null} ratio={ratio} fall={fallNow} interval={interval} sheds={0} onClose={() => setLidarOp(0)} />}
 
@@ -996,9 +1117,9 @@ export default function App() {
   );
 }
 
-function LegendCard({ layer, rendering, lo, hi, cfRange, U, design, ratio, fall, interval, sheds, onClose }: {
+function LegendCard({ layer, rendering, lo, hi, cfRange, U, design, ratio, fall, interval, sheds, onClose, custom }: {
   layer: Layer; rendering: Rendering; lo: number; hi: number; cfRange: number; U: ReturnType<typeof makeUnits>;
-  design: { work: { cut: number; fill: number } } | null; ratio: number; fall: { pct: number; hdg: number }; interval: number; sheds: number; onClose: () => void;
+  design: { work: { cut: number; fill: number } } | null; ratio: number; fall: { pct: number; hdg: number }; interval: number; sheds: number; onClose: () => void; custom?: string;
 }) {
   const f = (m: number) => (U.sys === 'us' ? (m / 0.3048).toFixed(1) : m.toFixed(2));
   const unit = U.sys === 'us' ? 'ft' : 'm';
@@ -1008,7 +1129,7 @@ function LegendCard({ layer, rendering, lo, hi, cfRange, U, design, ratio, fall,
       <b className="mono">Cut {U.vol(design.work.cut)} · Fill {U.vol(design.work.fill)} {U.volUnit}</b>
       <div className="ramp-bar cf" />
       <div className="row-sb mono small"><span>Fill {f(cfRange)} {unit}</span><span>0</span><span>Cut {f(cfRange)} {unit}</span></div>
-      <div className="small">{fall.pct.toFixed(3)}% toward {fall.hdg.toFixed(1)}° · ratio {ratio.toFixed(2)}</div>
+      <div className="small">{custom ?? `${fall.pct.toFixed(3)}% toward ${fall.hdg.toFixed(1)}°`} · ratio {ratio.toFixed(2)}</div>
       <div className="small">Contours {U.sys === 'us' ? `${(interval / 0.3048).toFixed(2)} ft` : `${Math.round(interval * 100)} cm`}: <i className="ln w" /> existing <i className="ln o" /> design</div>
     </>);
   } else if (layer === 'watershed') {
