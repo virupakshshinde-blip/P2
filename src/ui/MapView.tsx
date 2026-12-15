@@ -7,10 +7,11 @@ import type { Drainage, Pond } from '../core/drainage';
 import { DI, DJ } from '../core/drainage';
 import type { Stake } from '../core/stakes';
 import type { Units } from '../core/units';
+import type { Levee } from '../core/levees';
 import { lonLatToUtm, utmToLonLat } from '../core/utm';
 import { renderImage, RenderInput } from './render';
 
-export type DrawMode = 'none' | 'boundary' | 'sections';
+export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile';
 export type Basemap = 'esri' | 'usgs' | 'none';
 
 const BASEMAPS: Record<Exclude<Basemap, 'none'>, { url: string; attribution: string; maxNative: number }> = {
@@ -50,6 +51,9 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   basemap: Basemap;
   opacity: number;
   ponds: Pond[];
+  levees: Levee[];
+  profileLine: Pt[];
+  onProfileLine: (l: Pt[]) => void;
   /** Move the map here (lat, lon); key changes trigger the move. */
   goto: { lat: number; lon: number; z: number; key: number } | null;
 }
@@ -67,6 +71,11 @@ export function MapView(p: MapViewProps) {
   const [draft, setDraft] = useState<Pt[]>([]); // section line being drawn
   const live = useRef(p);
   live.current = p;
+  const finishLine = (d: Pt[]) => {
+    const q = live.current;
+    if (q.mode === 'sections') q.onSectionLines([...q.sectionLines, d]);
+    else if (q.mode === 'profile') q.onProfileLine(d);
+  };
 
   const toLL = (q: Pt): L.LatLngTuple => { const [lon, lat] = utmToLonLat(q[0], q[1], p.zone); return [lat, lon]; };
   const toUtm = (ll: L.LatLng): Pt => lonLatToUtm(ll.lng, ll.lat, live.current.zone);
@@ -110,11 +119,11 @@ export function MapView(p: MapViewProps) {
     m.on('click', (e: L.LeafletMouseEvent) => {
       const q = live.current, pt = toUtm(e.latlng);
       if (q.mode === 'boundary') q.onBoundary([...q.boundary, pt]);
-      else if (q.mode === 'sections') setDraft((d) => [...d, pt]);
+      else if (q.mode === 'sections' || q.mode === 'profile') setDraft((d) => [...d, pt]);
     });
     m.on('dblclick', () => {
-      if (live.current.mode !== 'sections') return;
-      setDraft((d) => { if (d.length >= 2) live.current.onSectionLines([...live.current.sectionLines, d]); return []; });
+      if (live.current.mode !== 'sections' && live.current.mode !== 'profile') return;
+      setDraft((d) => { if (d.length >= 2) finishLine(d); return []; });
     });
     return () => { m.remove(); map.current = null; };
   }, []);
@@ -237,7 +246,13 @@ export function MapView(p: MapViewProps) {
           mk.on('contextmenu', () => live.current.onBoundary(live.current.boundary.filter((_, k) => k !== n)));
         });
     }
+    for (const l of p.levees) L.polyline(l.pts.map(toLL), { color: '#ff8c1a', weight: 2.5, interactive: false }).addTo(v);
     for (const line of p.sectionLines) L.polyline(line.map(toLL), { color: '#ffcf33', weight: 3, interactive: false }).addTo(v);
+    if (p.profileLine.length >= 2) {
+      L.polyline(p.profileLine.map(toLL), { color: '#00e0ff', weight: 3, interactive: false }).addTo(v);
+      L.marker(toLL(p.profileLine[0]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'A', iconSize: [16, 16] }) }).addTo(v);
+      L.marker(toLL(p.profileLine[p.profileLine.length - 1]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'B', iconSize: [16, 16] }) }).addTo(v);
+    }
     if (draft.length) L.polyline(draft.map(toLL), { color: '#ffcf33', weight: 3, dashArray: '6 5' }).addTo(v);
     for (const q of p.surveyPts) L.circleMarker(toLL(q), { radius: 3, color: '#14161a', weight: 1, fillColor: '#ffcf33', fillOpacity: 1, interactive: false }).addTo(v);
     if (p.showFlow)
@@ -245,7 +260,7 @@ export function MapView(p: MapViewProps) {
         const x = p.g.x0 + (pd.ci + 0.5) * p.g.cell, y = p.g.yTop - (pd.cj + 0.5) * p.g.cell;
         L.marker(toLL([x, y]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: `P${n + 1}`, iconSize: [26, 16] }) }).addTo(v);
       });
-  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g]);
+  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine]);
 
   // stake labels, only when there is room to read them
   useEffect(() => {
@@ -268,17 +283,17 @@ export function MapView(p: MapViewProps) {
     }
   }, [p.stakes, p.showStakes, moves, p.stakeSpacing, p.units, p.zone]);
 
-  useEffect(() => { if (p.mode !== 'sections') setDraft([]); }, [p.mode]);
+  useEffect(() => { setDraft([]); }, [p.mode]);
   useEffect(() => { el.current?.classList.toggle('drawing', p.mode !== 'none'); }, [p.mode]);
 
   return (
     <div className="mapview">
       <div ref={el} className="mapview-map" aria-label="Field map. Draw tools add points where you click." />
       {hover && <div className="readout">{hover}</div>}
-      {p.mode === 'sections' && (
+      {(p.mode === 'sections' || p.mode === 'profile') && (
         <div className="draw-hint">
-          Click points along a split line (it runs on to the field edge), double-click or press Finish line.
-          {draft.length >= 2 && <button className="primary" onClick={() => { p.onSectionLines([...p.sectionLines, draft]); setDraft([]); }}>Finish line</button>}
+          {p.mode === 'sections' ? 'Click points along a split line (it runs on to the field edge), double-click or press Finish line.' : 'Click points along the profile line, double-click or press Finish line.'}
+          {draft.length >= 2 && <button className="primary" onClick={() => { finishLine(draft); setDraft([]); }}>Finish line</button>}
           {draft.length > 0 && <button onClick={() => setDraft([])}>Cancel line</button>}
         </div>
       )}

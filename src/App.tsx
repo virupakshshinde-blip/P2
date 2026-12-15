@@ -18,6 +18,8 @@ import { asciiGrid, landXml, laserSheet } from './core/machine';
 import { units as makeUnits, UnitSystem } from './core/units';
 import { listProjects, saveProject, deleteProject, ringsFromFile, SavedProject, LonLat } from './core/project';
 import { cutSheetPdf } from './core/report';
+import { contourLevees, leveesGeoJson, leveesKml } from './core/levees';
+import { profile, profileStats, ProfilePoint } from './core/profile';
 import { SAMPLE_DEM } from './data/sampleDem';
 import { MapView, DrawMode, Basemap, geocode } from './ui/MapView';
 import { View3D } from './ui/View3D';
@@ -135,10 +137,14 @@ export default function App() {
   const [projects, setProjects] = useState<SavedProject[]>(() => { try { return listProjects(); } catch { return []; } });
   const [projectName, setProjectName] = useState('');
   const [panel, setPanel] = useState<string>('design');
+  const [leveeOn, setLeveeOn] = useState(false);
+  const [leveeSrc, setLeveeSrc] = useState<'design' | 'existing'>('existing');
+  const [leveeDrop, setLeveeDrop] = useState(0.2 * 0.3048);
+  const [profileLine, setProfileLine] = useState<Pt[]>([]);
   const { g } = ds;
 
   // soil belongs to a field: forget it when a different field is loaded
-  useEffect(() => { setSoil(null); setSoilClass(''); }, [ds]);
+  useEffect(() => { setSoil(null); setSoilClass(''); setProfileLine([]); }, [ds]);
 
   const shade = useMemo(() => hillshade(g), [g]);
   const closed = boundary.length >= 3 && mode !== 'boundary';
@@ -165,6 +171,14 @@ export default function App() {
   const edges = useMemo(() => (design && design.n > 1 ? zoneEdges(design.zone, g.w, g.h) : []), [design, g]);
   const centres = useMemo(() => (design && design.n > 1 ? zoneCentres(design.zone, design.n, g.w) : []), [design, g]);
   const stakeInfo = useMemo(() => (design && closed ? stakeGrid(g, boundary, design.surface, design.zone, stakeSpacing) : null), [design, closed, g, boundary, stakeSpacing]);
+  const levees = useMemo(() => {
+    if (!leveeOn || !mask) return [];
+    const surf = leveeSrc === 'design' && design ? design.surface : g.z;
+    return contourLevees(g, surf, mask, leveeDrop, 60);
+  }, [leveeOn, mask, leveeSrc, design, g, leveeDrop]);
+  const leveeLen = levees.reduce((s, l) => s + l.length, 0);
+  const prof = useMemo(() => (profileLine.length >= 2 ? profile(g, design?.surface ?? null, profileLine, Math.max(g.cell, 1)) : null), [g, design, profileLine]);
+  const profStats = prof ? profileStats(prof) : null;
   const haul = useMemo(() => (design && mask ? haulEstimate(g, mask, design.surface) : null), [g, mask, design]);
   const cost = haul ? haulCost(haul, { perM3, per100m, m3PerHour }) : null;
   const soilName = soilClass || (soil ? textureClass(soil) : '');
@@ -375,6 +389,7 @@ export default function App() {
     const notes: [string, string][] = [['Lidar', lidarText]];
     if (soilText) notes.push(['Soil', soilText]);
     if (haulText) notes.push(['Haul', haulText]);
+    if (leveeOn && levees.length) notes.push(['Rice levees', `${levees.length} levees at ${U.depth(leveeDrop)} drop, ${U.dist(leveeLen)} in all`]);
     notes.push(['Ponding today', `${drainage.ponds.length} low spots deeper than 3 cm, ${U.vol(pondVol)} ${U.volUnit} of storage before they spill`]);
     const blob = await cutSheetPdf({
       fieldName: projectName || ds.name, location: centreLL ? `${centreLL[1].toFixed(5)}, ${centreLL[0].toFixed(5)}` : '', epsg: ds.epsg, units: U, ratio, balance,
@@ -433,6 +448,9 @@ export default function App() {
                   ? <button className="primary" onClick={() => setMode('none')}>Done splitting</button>
                   : <button disabled={!closed} onClick={() => { setStrips(1); setMode('sections'); }}>Split into sections</button>}
                 {sectionLines.length > 0 && mode !== 'boundary' && <button onClick={() => setSectionLines((l) => l.slice(0, -1))}>Remove last line</button>}
+                {mode === 'profile'
+                  ? <button className="primary" onClick={() => setMode('none')}>Done</button>
+                  : <button onClick={() => { setProfileLine([]); setMode('profile'); }}>Profile</button>}
               </div>
               <div className="layerbar">
                 {(['cutfill', 'elevation', 'ponding', 'hillshade'] as Layer[]).map((l) => (
@@ -452,10 +470,22 @@ export default function App() {
                 g={g} zone={ds.zone} layer={layer} shade={shade} mask={mask} zmin={zs.min} zmax={zs.max} cutfill={cutfill} cfRange={cfRange} depth={drainage.depth}
                 segs={segs} drainage={drainage} showFlow={showFlow} boundary={boundary} sectionLines={sectionLines} sectionEdges={edges}
                 stakes={stakeInfo?.stakes ?? []} stakeSpacing={stakeSpacing} showStakes={showStakes} surveyPts={survey} units={U} mode={mode}
+                levees={levees} profileLine={profileLine} onProfileLine={(l) => { setProfileLine(l); setMode('none'); }}
                 onBoundary={setBoundary} onSectionLines={setSectionLines} readout={readout} fitKey={ds.key} basemap={basemap} opacity={opacity}
                 ponds={bigPonds.slice(0, 8)} goto={goto}
               />
               <Legend layer={layer} zmin={zs.min} zmax={zs.max} cfRange={cfRange} U={U} />
+              {prof && profStats && (
+                <div className="profile">
+                  <div className="row wrap">
+                    <b>Profile A–B</b>
+                    <span className="small">{U.dist(profStats.length)} long · overall grade {profStats.grade.toFixed(3)}% · steepest {profStats.steepest.toFixed(2)}% · ground {U.elev(profStats.min)} to {U.elev(profStats.max)}</span>
+                    <button onClick={() => save('p2-profile.csv', ['distance_m,easting_m,northing_m,ground_m,design_m,cut_fill_m', ...prof.map((q) => [q.d.toFixed(2), q.x.toFixed(2), q.y.toFixed(2), q.ground.toFixed(3), Number.isNaN(q.design) ? '' : q.design.toFixed(3), Number.isNaN(q.design) ? '' : (q.ground - q.design).toFixed(3)].join(','))].join('\n'), 'text/csv')}>Profile CSV</button>
+                    <button onClick={() => setProfileLine([])}>Clear</button>
+                  </div>
+                  <ProfileChart p={prof} U={U} />
+                </div>
+              )}
             </>
           )}
           {tab === "3d" && <View3D g={g} mask={mask} design={design?.surface ?? null} cutfill={cutfill} units={U} />}
@@ -539,6 +569,24 @@ export default function App() {
               </div>
             </div>
           ), stakeInfo ? `${stakeInfo.stakes.length} stakes` : '')}
+
+          {P('levees', 'Rice levees', (
+            <div className="stack-v">
+              <label><input type="checkbox" checked={leveeOn} onChange={(e) => setLeveeOn(e.target.checked)} /> Lay levees on the map</label>
+              <div className="row wrap">
+                <label>Along <select value={leveeSrc} onChange={(e) => setLeveeSrc(e.target.value as 'design' | 'existing')}><option value="existing">existing ground (contour levees)</option><option value="design" disabled={!design}>graded surface (straight levees)</option></select></label>
+                <label>Drop <select value={leveeDrop} onChange={(e) => setLeveeDrop(+e.target.value)}>
+                  {(U.sys === 'us' ? [0.1, 0.15, 0.2, 0.25, 0.3].map((f) => f * 0.3048) : [0.03, 0.05, 0.07, 0.1]).map((v) => <option key={v} value={v}>{U.sys === 'us' ? `${(v / 0.3048).toFixed(2)} ft` : `${Math.round(v * 100)} cm`}</option>)}
+                </select></label>
+              </div>
+              {leveeOn && <p className="small">{levees.length} levees, {U.dist(leveeLen)} in all ({U.sys === 'us' ? `${(leveeLen / 0.3048 / Math.max(area / 4046.8564, 1e-9)).toFixed(0)} ft per acre` : `${(leveeLen / Math.max(area / 1e4, 1e-9)).toFixed(0)} m per ha`}).</p>}
+              <div className="row wrap">
+                <button disabled={!levees.length} onClick={() => save('p2-levees.geojson', leveesGeoJson(levees, toLonLat, U.sys === 'us' ? 'ft' : 'm'), 'application/geo+json')}>Levees GeoJSON</button>
+                <button disabled={!levees.length} onClick={() => save('p2-levees.kml', leveesKml(levees, toLonLat), 'application/vnd.google-earth.kml+xml')}>Levees KML</button>
+              </div>
+              <p className="muted small">Each levee follows a contour, so every paddy holds water at one level. On a graded plane they come out straight and parallel. Traced on lightly smoothed lidar; ditch banks and roads are skipped, and pieces under {U.dist(60)} are dropped.</p>
+            </div>
+          ), leveeOn ? `${levees.length} levees` : '')}
 
           {P('soilhaul', 'Soil and haul cost', (
             <div className="stack-v">
@@ -644,4 +692,31 @@ function Legend({ layer, zmin, zmax, cfRange, U }: { layer: Layer; zmin: number;
     return <div className="legend">{U.elev(zmin)} <span className="ramp elev" /> {U.elev(zmax)} · relief {U.depth(zmax - zmin)}</div>;
   if (layer === 'ponding') return <div className="legend"><span className="sw water" /> Standing water if the field filled to its spill points (deeper = darker)</div>;
   return <div className="legend">Shaded relief, heights × 30</div>;
+}
+
+function ProfileChart({ p, U }: { p: ProfilePoint[]; U: ReturnType<typeof makeUnits> }) {
+  const W = 900, H = 200, L = 56, R = 10, T = 10, B = 26;
+  const v = p.filter((q) => !Number.isNaN(q.ground));
+  if (v.length < 2) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const q of v) { lo = Math.min(lo, q.ground, Number.isNaN(q.design) ? q.ground : q.design); hi = Math.max(hi, q.ground, Number.isNaN(q.design) ? q.ground : q.design); }
+  const pad = Math.max(0.05, (hi - lo) * 0.1); lo -= pad; hi += pad;
+  const dMax = v[v.length - 1].d;
+  const x = (d: number) => L + ((W - L - R) * d) / dMax, y = (z: number) => T + ((H - T - B) * (hi - z)) / (hi - lo);
+  const gPath = v.map((q, k) => `${k ? 'L' : 'M'}${x(q.d).toFixed(1)},${y(q.ground).toFixed(1)}`).join('');
+  const dv = v.filter((q) => !Number.isNaN(q.design));
+  const dPath = dv.map((q, k) => `${k ? 'L' : 'M'}${x(q.d).toFixed(1)},${y(q.design).toFixed(1)}`).join('');
+  const bars = dv.map((q) => { const c = q.ground > q.design; return <line key={q.d} x1={x(q.d)} x2={x(q.d)} y1={y(q.ground)} y2={y(q.design)} stroke={c ? '#b23a26' : '#2066b2'} strokeOpacity={0.35} strokeWidth={Math.max(1, (W - L - R) / dv.length)} />; });
+  const ticks = [lo + pad, (lo + hi) / 2, hi - pad];
+  return (
+    <svg className="profile-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Elevation profile: ground and design along the line">
+      {bars}
+      <path d={gPath} fill="none" stroke="#6b4a2b" strokeWidth={2} />
+      {dPath && <path d={dPath} fill="none" stroke="#0b5d63" strokeWidth={2} strokeDasharray="6 4" />}
+      {ticks.map((t) => <g key={t}><line x1={L} x2={W - R} y1={y(t)} y2={y(t)} stroke="currentColor" opacity={0.1} /><text x={L - 6} y={y(t) + 4} fontSize={11} textAnchor="end" fill="currentColor" opacity={0.7}>{U.elev(t)}</text></g>)}
+      <text x={L} y={H - 6} fontSize={11} fill="currentColor" opacity={0.7}>A</text>
+      <text x={W - R} y={H - 6} fontSize={11} textAnchor="end" fill="currentColor" opacity={0.7}>B · {U.dist(dMax)}</text>
+      <text x={L + 40} y={H - 6} fontSize={11} fill="currentColor" opacity={0.7}>Ground (brown) · design (dashed) · red = cut, blue = fill</text>
+    </svg>
+  );
 }

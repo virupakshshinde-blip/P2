@@ -372,3 +372,47 @@ describe('shallow-water flow', () => {
     expect(Array.from(c.mask)).toEqual([1, 0, 1, 1]);
   });
 });
+
+// ---- levees and profile ----
+import { contourLevees, chain, simplify } from '../src/core/levees';
+import { profile, profileStats } from '../src/core/profile';
+
+describe('rice levees', () => {
+  it('lays straight levees across an even slope at the set drop', () => {
+    // 200 m x 100 m field falling 0.2% to the east: 0.4 m of fall, so 0.05 m drop gives 7-8 levees
+    const g = makeGrid(100, 50, (x) => 10 - 0.002 * x, 2);
+    const lv = contourLevees(g, g.z, all(g), 0.05);
+    expect(lv.length).toBeGreaterThanOrEqual(7);
+    expect(lv.length).toBeLessThanOrEqual(8);
+    for (const l of lv) {
+      expect(l.length).toBeGreaterThan(90); // crosses the 100 m wide field north to south
+      const xs = l.pts.map((p) => p[0]);
+      expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(1); // straight north-south
+      expect(l.pts.length).toBeLessThanOrEqual(3); // simplified
+    }
+    // successive levees are 25 m apart (0.05 m / 0.2%)
+    const xs = lv.map((l) => l.pts[0][0]).sort((a, b) => a - b);
+    expect(xs[1] - xs[0]).toBeCloseTo(25, 0);
+  });
+  it('chains segments and simplifies lines', () => {
+    const c = chain([{ level: 1, a: [0, 0], b: [1, 0] }, { level: 1, a: [2, 0], b: [1, 0] }, { level: 1, a: [2, 0], b: [3, 1] }]);
+    expect(c.length).toBe(1);
+    expect(c[0].pts.length).toBe(4);
+    expect(simplify([[0, 0], [1, 0.01], [2, 0], [3, 0]], 0.1)).toEqual([[0, 0], [3, 0]]);
+  });
+});
+
+describe('elevation profile', () => {
+  it('samples ground and design along a line', () => {
+    const g = makeGrid(50, 50, (x) => 1 + 0.01 * x);
+    const design = new Float32Array(2500).fill(1.2);
+    const p = profile(g, design, [[5, -25], [45, -25]], 1);
+    expect(p.length).toBe(41);
+    expect(p[0].ground).toBeCloseTo(1.05, 4);
+    expect(p[40].d).toBeCloseTo(40, 6);
+    expect(p[10].design).toBeCloseTo(1.2, 6);
+    const s = profileStats(p)!;
+    expect(s.grade).toBeCloseTo(1, 4);
+    expect(s.steepest).toBeCloseTo(1, 4);
+  });
+});
