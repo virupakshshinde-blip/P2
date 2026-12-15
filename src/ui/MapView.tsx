@@ -183,7 +183,7 @@ export function MapView(p: MapViewProps) {
       if (v === v) return;
       // nothing loaded under the cursor: ask the elevation services once the mouse rests
       const mine = ++seq, { lat, lng } = e.latlng;
-      idle = window.setTimeout(() => pointElevation(lat, lng).then((r) => { if (mine === seq) setHover(`${r.z === r.z ? fmtElev(r.z) + (r.lidar ? '' : ' (terrain)') : 'no elevation here'} · ${where}`); }), 300);
+      idle = window.setTimeout(() => pointElevation(lat, lng, false).then((r) => { if (mine === seq) setHover(`${r.z === r.z ? fmtElev(r.z) : 'no elevation here'} · ${where}`); }), 300);
     });
     m.on('mouseout', () => setHover(''));
     m.on('click', (e: L.LeafletMouseEvent) => {
