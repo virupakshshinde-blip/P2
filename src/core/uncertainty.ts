@@ -3,7 +3,7 @@ import { balancePlane, fitPlane, fixedSlopePlane, Plane } from './plane';
 import { designZones } from './zones';
 
 /** Published vertical accuracy (non-vegetated RMSEz, metres) for USGS lidar quality levels. */
-export const QL_RMSE: Record<string, number> = { 'QL 0': 0.05, 'QL 1': 0.1, 'QL 2': 0.1, 'QL 3': 0.2, Survey: 0.03, Unknown: 0.15 };
+export const QL_RMSE: Record<string, number> = { 'QL 0': 0.05, 'QL 1': 0.1, 'QL 2': 0.1, 'QL 3': 0.2, Survey: 0.03, HRDEM: 0.15, 'Global DEM': 3, Unknown: 0.15 };
 
 export function mulberry32(seed: number) {
   let t = seed >>> 0;

@@ -496,3 +496,23 @@ describe('tile drainage', () => {
     expect(c.pipe).toBeGreaterThan(0);
   });
 });
+
+import { hrdemTile, HRDEM_TILES, sourceOrder, terrariumHeight } from '../src/core/sources';
+describe('elevation sources', () => {
+  it('finds the HRDEM tile from the published grid', () => {
+    expect(hrdemTile(1_600_000, -10)).toMatchObject({ id: '9_2', x0: 1_500_000, yTop: 0 });
+    expect(hrdemTile(-2_400_000, 100)).toMatchObject({ id: '1_3', x0: -2_500_000, yTop: 500_000 });
+    expect(hrdemTile(2_600_000, 600_000)).toMatchObject({ id: '11_4', yTop: 1_000_000 });
+    expect(HRDEM_TILES.size).toBe(58);
+  });
+  it('tries the right services in order', () => {
+    expect(sourceOrder(-90, 35.7)).toEqual(['3dep', 'global']);
+    expect(sourceOrder(-80.25, 43.55)).toEqual(['3dep', 'hrdem', 'global']);
+    expect(sourceOrder(-106.6, 52.1)).toEqual(['hrdem', 'global']);
+    expect(sourceOrder(1.5, 45)).toEqual(['global']);
+  });
+  it('decodes Terrarium heights', () => {
+    expect(terrariumHeight(128, 0, 0)).toBe(0);
+    expect(terrariumHeight(128, 100, 128)).toBeCloseTo(100.5);
+  });
+});

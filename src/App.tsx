@@ -5,8 +5,8 @@ import { contours, contourLevels, Segment } from './core/contours';
 import { analyseDrainage } from './core/drainage';
 import { volumeBand, Band, QL_RMSE } from './core/uncertainty';
 import { parseSurveyCsv, idwGrid, compareToGrid, templateFor, convexHull } from './core/survey';
-import { ageWarning, fetchLidarInfo, LidarInfo } from './core/lidarDate';
-import { fetchThreeDep } from './core/threedep';
+import { ageWarning, LidarInfo } from './core/lidarDate';
+import { loadElevation, SOURCE_LABEL } from './core/sources';
 import { lonLatToUtm, utmToLonLat, utmZoneFor, utmEpsg } from './core/utm';
 import { gridCsv, boundaryGeoJson, Summary } from './core/export';
 import { zoneIds, designZones, cutFillFromSurface } from './core/zones';
@@ -33,7 +33,7 @@ interface Dataset {
   g: Grid;
   epsg: number;
   zone: number;
-  source: 'sample' | '3dep' | 'survey';
+  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey';
   lidar: LidarInfo | null;
   key: string;
 }
@@ -248,11 +248,14 @@ export default function App() {
     return () => { clearTimeout(t); setBandBusy(false); };
   }, [g, mask, zoneInfo, ratio, rmse, corrLen, slopeMode, fixE, fixN]);
 
-  const warn = ds.source === 'survey' ? null : ageWarning(ds.lidar);
+  const warn = ds.source === 'survey' ? null
+    : ds.source === 'global' ? { years: NaN, level: 'very-old' as const, message: 'Worldwide terrain, not lidar (mostly 30 m, heights good to a few metres). Fine for a first look; do not price earthwork from it. Import a survey.' }
+    : ds.source === 'hrdem' ? { years: NaN, level: 'old' as const, message: 'NRCan HRDEM 1 m lidar. Flight dates vary by project and are not read here; check the CanElevation index before trusting volumes.' }
+    : ageWarning(ds.lidar);
   const area = closed ? polygonArea(boundary) : 0;
   const centre: Pt | null = closed ? [boundary.reduce((s, p) => s + p[0], 0) / boundary.length, boundary.reduce((s, p) => s + p[1], 0) / boundary.length] : null;
   const centreLL = centre ? toLonLat(centre) : null;
-  const lidarText = ds.source === 'survey' ? 'Survey points (no lidar)' : ds.lidar ? `${ds.lidar.project}, ${ds.lidar.quality}, flown ${ds.lidar.collectStart} to ${ds.lidar.collectEnd}` : 'Unknown';
+  const lidarText = ds.source === 'survey' ? 'Survey points (no lidar)' : ds.lidar ? `${ds.lidar.project}, ${ds.lidar.quality}${ds.lidar.collectEnd ? `, flown ${ds.lidar.collectStart} to ${ds.lidar.collectEnd}` : ''}` : 'Unknown';
   const money = (v: number) => `${currency}${fmt(v)}`;
   const haulText = haul && cost ? `${U.vol(haul.cut)} ${U.volUnit} moved an average ${U.dist(haul.distance)}; about ${money(cost.total)} at ${currency}${(cost.unit * (U.sys === 'us' ? 0.764554858 : 1)).toFixed(2)}/${U.volUnit}${Number.isFinite(cost.hours) ? `, ${fmt(cost.hours)} machine hours` : ''}` : '';
   const soilText = soilName ? `${soilName}${soil && !soilClass ? ` (SoilGrids 0-30 cm: clay ${soil.clay.toFixed(0)}%, sand ${soil.sand.toFixed(0)}%, silt ${soil.silt.toFixed(0)}%)` : ''}; suggested ratio ${suggestedRatio(soilName).toFixed(2)}` : '';
@@ -276,7 +279,7 @@ export default function App() {
   /** Fetch live 3DEP for a lon/lat ring and make it the current field. */
   async function loadLive(ring: LonLat[], name?: string): Promise<boolean> {
     setBusy(true);
-    setMsg('Loading USGS 3DEP lidar elevation for this field…');
+    setMsg('Loading elevation for this field…');
     try {
       const lon = ring.reduce((s, p) => s + p[0], 0) / ring.length, lat = ring.reduce((s, p) => s + p[1], 0) / ring.length;
       const zone = utmZoneFor(lon), epsg = utmEpsg(zone, lat >= 0);
@@ -286,15 +289,16 @@ export default function App() {
       const x0 = Math.floor(Math.min(...xs) - m), x1 = Math.ceil(Math.max(...xs) + m), y0 = Math.floor(Math.min(...ys) - m), y1 = Math.ceil(Math.max(...ys) + m);
       const cells1 = (x1 - x0) * (y1 - y0);
       const cell = cells1 <= 400_000 ? 1 : cells1 <= 1_600_000 ? 2 : cells1 <= 3_600_000 ? 3 : 5;
-      const [grid, lidar] = await Promise.all([fetchThreeDep(x0, y0, x1, y1, epsg, cell), fetchLidarInfo(lon, lat).catch(() => null)]);
-      setDs({ name: name || `Field at ${lat.toFixed(4)}, ${lon.toFixed(4)}`, g: grid, epsg, zone, source: '3dep', lidar, key: `live-${dsCounter++}` });
+      const got = await loadElevation(lon, lat, x0, y0, x1, y1, zone, epsg, cell, (s) => setMsg(`Loading ${SOURCE_LABEL[s]} for this field…`));
+      const grid = got.grid, lidar = got.info;
+      setDs({ name: name || `Field at ${lat.toFixed(4)}, ${lon.toFixed(4)}`, g: grid, epsg, zone, source: got.source, lidar, key: `live-${dsCounter++}` });
       setBoundary(utm);
       setRmse(QL_RMSE[lidar?.quality ?? 'Unknown'] ?? 0.15);
       setSurvey([]); setSurveyCmp(null);
-      setMsg(`Loaded ${grid.w}×${grid.h} cells at ${cell} m in UTM zone ${zone}.`);
+      setMsg(`Loaded ${SOURCE_LABEL[got.source]}: ${grid.w}×${grid.h} cells at ${grid.cell} m in UTM zone ${zone}.${got.source === 'global' ? ' This is not lidar: heights are good to a few metres, so use it to look at the field, not to price the dirt. Import a survey for real numbers.' : ''}`);
       return true;
     } catch (e) {
-      setMsg(`Could not load live elevation (${(e as Error).message}). This happens offline, outside the US, or inside a sandboxed page. The sample field and survey import still work.`);
+      setMsg(`Could not load live elevation (${(e as Error).message}). This happens offline or inside a sandboxed page. The sample field and survey import still work.`);
       return false;
     } finally {
       setBusy(false);
@@ -552,12 +556,12 @@ export default function App() {
           {P('field', 'Field', (
             <div className="stack-v">
               <button onClick={() => { const s = sampleDataset(); setDs(s.ds); setBoundary(s.boundary); setSectionLines([]); setRmse(0.1); setSurvey([]); setSurveyCmp(null); setMsg(''); setProjectName(''); }}>Load sample field (Arkansas, 1 m lidar)</button>
-              <p className="muted small">Or use <b>Draw field</b> above the map: click the corners on the imagery and press Finish. Elevation loads from USGS 3DEP lidar for US fields.</p>
+              <p className="muted small">Or use <b>Draw field</b> above the map: click the corners on the imagery and press Finish. Elevation loads by itself: USGS 3DEP 1 m lidar in the US, NRCan HRDEM 1 m lidar in Canada, and a 30 m worldwide terrain model everywhere else (a first look only).</p>
               <label className="file">Import boundary (KML, GeoJSON, zipped shapefile) <input type="file" accept=".kml,.geojson,.json,.zip" onChange={(e) => e.target.files?.[0] && onBoundaryFile(e.target.files[0])} /></label>
               <p className="muted small">UTM zone {ds.zone} (EPSG:{ds.epsg}), {g.cell} m cells, {fmt(maskCount)} cells in the field.</p>
-              {ds.lidar && <p className="small">Lidar: <b>{ds.lidar.project}</b>, {ds.lidar.quality}, flown {ds.lidar.collectStart} to {ds.lidar.collectEnd}.</p>}
+              {ds.lidar && <p className="small">Elevation: <b>{ds.lidar.project}</b>, {ds.lidar.quality}{ds.lidar.collectEnd ? `, flown ${ds.lidar.collectStart} to ${ds.lidar.collectEnd}` : ''}.</p>}
             </div>
-          ), ds.source === 'sample' ? 'sample' : ds.source === '3dep' ? 'live lidar' : 'survey')}
+          ), ds.source === 'sample' ? 'sample' : ds.source === 'survey' ? 'survey' : ds.source === 'global' ? 'worldwide DEM' : 'live lidar')}
 
           {P('design', 'Design', (
             <div className="stack-v">
