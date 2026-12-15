@@ -60,22 +60,8 @@ function sampleDataset(): { ds: Dataset; boundary: Pt[] } {
 const mm = (p: Pt): Pt => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000];
 const fmt = (v: number) => Math.round(v).toLocaleString('en-US');
 
-// In a hosted preview that provides a `downloads` capability, files go through it;
-// everywhere else a normal browser download is used.
-type PreviewHost = { use: (n: string) => Promise<{ save: (r: { filename: string; data: Blob | string }) => Promise<unknown> } | null> };
+/** Save a file with a normal browser download. */
 async function download(name: string, data: Blob | string, type = 'text/plain'): Promise<string | null> {
-  const host = (window as unknown as { claude?: PreviewHost }).claude;
-  if (host?.use) {
-    const dl = await host.use('downloads').catch(() => null);
-    if (!dl) return 'Downloads are not available in this view. Use Copy GeoJSON, or run the app locally.';
-    try {
-      await dl.save({ filename: name.replace(/\.geojson$/, '.json'), data });
-      return null;
-    } catch (e) {
-      const code = (e as { code?: string }).code;
-      return code === 'declined' ? null : `Download failed (${code ?? 'unknown'}).`;
-    }
-  }
   const blob = typeof data === 'string' ? new Blob([data], { type }) : data;
   const url = URL.createObjectURL(blob);
   const el = document.createElement('a');
