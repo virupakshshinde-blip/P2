@@ -96,6 +96,8 @@ export default function App() {
   const [tinStep, setTinStep] = useState(10);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { g } = ds;
+  // soil belongs to a field: forget it when a different field is loaded
+  useEffect(() => { setSoil(null); setSoilClass(''); }, [ds]);
 
   const shade = useMemo(() => hillshade(g), [g]);
   const closed = boundary.length >= 3 && !editing;
@@ -370,6 +372,7 @@ export default function App() {
                 for (let x = 769130; x < 769820; x += 60) for (let y = 3954600; y < 3955330; y += 60) { const z = sample(s.ds.g, x, y) - 0.04 + r(); rows.push(`${id++},${x},${y},${z.toFixed(3)}`); }
                 const f = new File([rows.join('\n')], 'sample-survey.csv');
                 if (ds.source === 'sample') onSurveyFile(f, false);
+                else setMsg('The sample survey only fits the sample field. Load the sample field first.');
               }}>Try a sample survey</button>
               {surveyCmp && <p className="small">Lidar minus survey at {surveyCmp.n} points: bias {(surveyCmp.bias * 100).toFixed(1)} cm, RMSE {(surveyCmp.rmse * 100).toFixed(1)} cm. <button className="link" onClick={() => setRmse(Math.max(0.01, surveyCmp.sd))}>Use {(surveyCmp.sd * 100).toFixed(1)} cm as the error</button></p>}
             </div>
@@ -399,10 +402,10 @@ export default function App() {
               <button disabled={!design} onClick={() => { if (design) { const r = landXml(g, design.surface, tinStep, ds.epsg); save('p2-design.xml', r.xml, 'application/xml'); setMsg(`LandXML: ${fmt(r.points)} points, ${fmt(r.faces)} triangles.`); } }}>Design surface (LandXML)</button>
               <div className="row">
                 <button disabled={!design} onClick={() => design && save('p2-design.asc', asciiGrid(g, design.surface))}>Design grid (.asc)</button>
-                <button disabled={!cutfill} onClick={() => cutfill && save('p2-cutfill.asc', asciiGrid(g, cutfill))}>Cut/fill grid (.asc)</button>
+                <button disabled={!cutfill} onClick={() => cutfill && save('p2-cutfill.asc', asciiGrid(g, cutfill.map((v) => -v)))}>Cut/fill grid (.asc)</button>
               </div>
               <button disabled={!design} onClick={() => design && save('p2-laser-setup.txt', laserSheet(design.planes, ds.epsg, ds.name))}>Laser setup sheet</button>
-              <p className="muted small">LandXML loads into Trimble, Topcon, Leica and most CAD tools. Set the project to EPSG:{ds.epsg}. Brand formats such as .gps are not open, so convert in the maker's office software.</p>
+              <p className="muted small">LandXML loads into Trimble, Topcon, Leica and most CAD tools. Set the project to EPSG:{ds.epsg}. The cut/fill grid is positive for cut, negative for fill, like the CSV. Brand formats such as .gps are not open, so convert in the maker's office software.</p>
               <p className="muted small">In the hosted demo you confirm each download. GeoJSON saves as .json there.</p>
             </div>
           </details>
