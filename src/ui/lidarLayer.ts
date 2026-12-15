@@ -1,0 +1,121 @@
+// Map-wide lidar: USGS 3DEP elevation fetched per map tile (Web Mercator), coloured on the fly with the
+// current rendering mode and colour range. Heights are kept per tile so the map can read them back
+// under the cursor and for pins, profiles and "Fit to view".
+import L from 'leaflet';
+import { fromArrayBuffer } from 'geotiff';
+import { THREEDEP_URL } from '../core/threedep';
+import { pixel, Rendering, shadeArray, Sun } from './render';
+
+export interface LidarStyle { mode: Rendering; low: number; high: number; sun: Sun }
+
+const R = 6378137, HALF = Math.PI * R;
+const tileBounds = (x: number, y: number, z: number) => {
+  const size = (2 * HALF) / 2 ** z;
+  return { x0: -HALF + x * size, y1: HALF - y * size, size };
+};
+
+type TileData = { z: Float32Array; x0: number; y1: number; size: number; shade: Float32Array; slope: Float32Array; sun: string; mpp: number };
+const cache = new Map<string, TileData | null>();
+const pending = new Map<string, Promise<TileData | null>>();
+
+async function loadTile(x: number, y: number, z: number): Promise<TileData | null> {
+  const key = `${z}/${x}/${y}`;
+  if (cache.has(key)) return cache.get(key)!;
+  if (pending.has(key)) return pending.get(key)!;
+  const job = (async () => {
+    const b = tileBounds(x, y, z);
+    const q = new URLSearchParams({
+      bbox: `${b.x0},${b.y1 - b.size},${b.x0 + b.size},${b.y1}`, bboxSR: '3857', imageSR: '3857', size: '256,256',
+      format: 'tiff', pixelType: 'F32', noData: '-9999', interpolation: 'RSP_BilinearInterpolation', f: 'image',
+    });
+    try {
+      const r = await fetch(`${THREEDEP_URL}?${q}`);
+      if (!r.ok) return null;
+      const tif = await fromArrayBuffer(await r.arrayBuffer());
+      const band = (await (await tif.getImage()).readRasters())[0] as unknown as ArrayLike<number>;
+      const zz = new Float32Array(256 * 256);
+      let any = false;
+      for (let k = 0; k < zz.length; k++) { const v = band[k]; zz[k] = v < -1000 || v > 9000 ? NaN : v; if (zz[k] === zz[k]) any = true; }
+      if (!any) return null;
+      // ground metres per pixel shrink with latitude in Web Mercator
+      const lat = (Math.atan(Math.sinh((b.y1 - b.size / 2) / R)) * 180) / Math.PI;
+      const { shade, slope } = shadeArray(zz, 256, 256, (b.size / 256) * Math.cos((lat * Math.PI) / 180));
+      const mpp = (b.size / 256) * Math.cos((lat * Math.PI) / 180);
+      return { z: zz, ...b, shade, slope, sun: '', mpp };
+    } catch { return null; }
+  })();
+  pending.set(key, job);
+  const t = await job;
+  pending.delete(key);
+  cache.set(key, t);
+  return t;
+}
+
+/** Height (m) under a lat/lon from whatever lidar tiles are loaded, best zoom first. NaN if none. */
+export function lidarAt(lat: number, lon: number, maxZ = 16): number {
+  const mx = (lon * Math.PI * R) / 180, my = R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+  for (let z = maxZ; z >= 6; z--) {
+    const size = (2 * HALF) / 2 ** z, x = Math.floor((mx + HALF) / size), y = Math.floor((HALF - my) / size);
+    const t = cache.get(`${z}/${x}/${y}`);
+    if (!t) continue;
+    const px = Math.floor(((mx - t.x0) / t.size) * 256), py = Math.floor(((t.y1 - my) / t.size) * 256);
+    const v = t.z[Math.min(255, Math.max(0, py)) * 256 + Math.min(255, Math.max(0, px))];
+    if (v === v) return v;
+  }
+  return NaN;
+}
+
+/** Lowest and highest loaded lidar inside a lat/lon box, for "Fit to view". */
+export function lidarRange(b: L.LatLngBounds, z: number): [number, number] | null {
+  let lo = Infinity, hi = -Infinity;
+  for (const [key, t] of cache) {
+    if (!t || !key.startsWith(`${z}/`)) continue;
+    const lon0 = (t.x0 / HALF) * 180, lon1 = ((t.x0 + t.size) / HALF) * 180;
+    const lat1 = (Math.atan(Math.sinh(t.y1 / R)) * 180) / Math.PI, lat0 = (Math.atan(Math.sinh((t.y1 - t.size) / R)) * 180) / Math.PI;
+    if (!b.intersects(L.latLngBounds([lat0, lon0], [lat1, lon1]))) continue;
+    for (let k = 0; k < t.z.length; k += 3) { const v = t.z[k]; if (v === v) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+  }
+  return lo < hi ? [lo, hi] : null;
+}
+
+/** Leaflet layer that paints 3DEP elevation across the map. */
+export function makeLidarLayer(style: () => LidarStyle, onTile?: () => void) {
+  const Layer = L.GridLayer.extend({
+    createTile(coords: L.Coords, done: (e: Error | undefined, t: HTMLElement) => void) {
+      const c = document.createElement('canvas');
+      c.width = 256; c.height = 256;
+      loadTile(coords.x, coords.y, coords.z).then((t) => {
+        if (t) paint(c, t, style());
+        done(undefined, c);
+        onTile?.();
+      });
+      return c;
+    },
+  });
+  const layer = new (Layer as unknown as new (o: L.GridLayerOptions) => L.GridLayer)({ minZoom: 6, maxNativeZoom: 16, maxZoom: 21, zIndex: 250, className: 'lidar-layer' });
+  return layer;
+}
+
+export function paint(c: HTMLCanvasElement, t: TileData, s: LidarStyle) {
+  const sig = `${s.sun.azimuth}/${s.sun.altitude}/${s.sun.exaggerate}`;
+  if (t.sun !== sig) { const r = shadeArray(t.z, 256, 256, t.mpp, s.sun); t.shade = r.shade; t.slope = r.slope; t.sun = sig; }
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(256, 256), o = img.data;
+  for (let k = 0; k < 256 * 256; k++) {
+    const v = t.z[k];
+    if (v !== v) continue;
+    const p = pixel(s.mode, v, t.shade[k], t.slope[k], s.low, s.high);
+    o[k * 4] = p[0]; o[k * 4 + 1] = p[1]; o[k * 4 + 2] = p[2]; o[k * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/** Repaint the tiles already on the map after a style change, without refetching. */
+export function repaint(layer: L.GridLayer, s: LidarStyle) {
+  const tiles = (layer as unknown as { _tiles: Record<string, { el: HTMLCanvasElement; coords: L.Coords }> })._tiles;
+  for (const k in tiles) {
+    const { el, coords } = tiles[k];
+    const t = cache.get(`${coords.z}/${coords.x}/${coords.y}`);
+    if (t) paint(el, t, s);
+  }
+}

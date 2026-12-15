@@ -1,6 +1,50 @@
 import type { Grid } from '../core/grid';
 
-export type Layer = 'elevation' | 'cutfill' | 'ponding' | 'hillshade';
+export type Layer = 'elevation' | 'elevshade' | 'slope' | 'cutfill' | 'ponding' | 'hillshade' | 'watershed';
+/** The Rendering choices in the left panel. Contour modes draw flat colour plus USGS-style contour lines. */
+export type Rendering = 'relief' | 'elevshade' | 'elevflat' | 'slope' | 'contour2' | 'contour5';
+export const RENDERINGS: [Rendering, string][] = [
+  ['relief', 'Shaded relief (gray)'], ['elevshade', 'Color elevation + shading'], ['elevflat', 'Color elevation (flat)'],
+  ['slope', 'Slope (shaded)'], ['contour2', 'Contours, 2 ft (USGS)'], ['contour5', 'Contours, 5 ft (USGS)'],
+];
+export const renderingLayer = (r: Rendering): Layer => (r === 'relief' ? 'hillshade' : r === 'elevshade' ? 'elevshade' : r === 'slope' ? 'slope' : 'elevation');
+
+export interface Sun { azimuth: number; altitude: number; exaggerate: number }
+export const DEFAULT_SUN: Sun = { azimuth: 315, altitude: 45, exaggerate: 3 };
+
+/** Hillshade (0..1) and slope (%) of a raw height array with pixel size `cell` metres. */
+export function shadeArray(z: ArrayLike<number>, w: number, h: number, cell: number, sun: Sun = DEFAULT_SUN) {
+  const sh = new Float32Array(w * h), sl = new Float32Array(w * h);
+  const az = (sun.azimuth * Math.PI) / 180, alt = (sun.altitude * Math.PI) / 180;
+  const lx = Math.sin(az) * Math.cos(alt), ly = Math.cos(az) * Math.cos(alt), lz = Math.sin(alt);
+  for (let j = 0; j < h; j++)
+    for (let i = 0; i < w; i++) {
+      const k = j * w + i, c = z[k];
+      const g = (ii: number, jj: number) => { const v = z[Math.min(h - 1, Math.max(0, jj)) * w + Math.min(w - 1, Math.max(0, ii))]; return Number.isFinite(v) ? v : c; };
+      const dzdx = (g(i + 1, j) - g(i - 1, j)) / (2 * cell), dzdy = (g(i, j - 1) - g(i, j + 1)) / (2 * cell);
+      sl[k] = Math.hypot(dzdx, dzdy) * 100;
+      const nx = -dzdx * sun.exaggerate, ny = -dzdy * sun.exaggerate;
+      const v = (nx * lx + ny * ly + lz) / Math.hypot(nx, ny, 1);
+      sh[k] = Number.isFinite(v) ? Math.max(0, v) : 0.5;
+    }
+  return { shade: sh, slope: sl };
+}
+
+/** Blue → cyan → green → yellow → orange → red, the usual lidar ramp. */
+export const LIDAR_STOPS: [number, number, number][] = [[44, 62, 150], [38, 128, 196], [80, 196, 178], [168, 220, 120], [250, 222, 112], [242, 132, 60], [196, 28, 52]];
+export function lidarColor(t: number): [number, number, number] {
+  t = Math.min(1, Math.max(0, t)) * (LIDAR_STOPS.length - 1);
+  const i = Math.min(LIDAR_STOPS.length - 2, Math.floor(t)), f = t - i, a = LIDAR_STOPS[i], b = LIDAR_STOPS[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+/** One pixel for a rendering mode; low/high are the colour range in metres. */
+export function pixel(mode: Rendering, z: number, shade: number, slopePct: number, low: number, high: number): [number, number, number] {
+  if (mode === 'relief') { const v = 40 + 205 * shade; return [v, v, v]; }
+  if (mode === 'slope') { const t = Math.min(1, slopePct / 6); const c = lidarColor(t); const s = 0.55 + 0.45 * shade; return [c[0] * s, c[1] * s, c[2] * s]; }
+  const c = lidarColor((z - low) / Math.max(1e-6, high - low));
+  if (mode === 'elevshade') { const s = 0.45 + 0.65 * shade; return [Math.min(255, c[0] * s), Math.min(255, c[1] * s), Math.min(255, c[2] * s)]; }
+  return c;
+}
 
 export function hillshade(g: Grid, exaggerate = 30): Float32Array {
   const { w, h, z, cell } = g;
@@ -23,20 +67,11 @@ export function hillshade(g: Grid, exaggerate = 30): Float32Array {
 }
 
 type RGB = [number, number, number];
-function lerpStops(stops: RGB[], t: number): RGB {
-  t = Math.min(1, Math.max(0, t)) * (stops.length - 1);
-  const i = Math.min(stops.length - 2, Math.floor(t)), f = t - i;
-  const a = stops[i], b = stops[i + 1];
-  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
-}
-
-// low = deep blue-green, high = warm sand/brown
-export const ELEV_STOPS: RGB[] = [[22, 64, 110], [33, 128, 141], [94, 178, 120], [214, 210, 112], [196, 126, 60], [128, 64, 34]];
-// fill (positive design − existing) blue, cut red-brown
+// fill (positive design − existing) blue, cut red
 export const CUT: RGB = [178, 58, 38];
 export const FILL: RGB = [32, 102, 178];
 
-export function elevColor(t: number): RGB { return lerpStops(ELEV_STOPS, t); }
+export function elevColor(t: number): RGB { return lidarColor(t); }
 
 export function cutFillColor(d: number, range: number): RGB {
   const t = Math.min(1, Math.abs(d) / range);
@@ -55,6 +90,8 @@ export interface RenderInput {
   cutfill: Float32Array | null;
   cfRange: number;
   depth: Float32Array | null;
+  slope?: Float32Array;
+  basins?: Int32Array | null;
 }
 
 export function renderImage(r: RenderInput): ImageData {
@@ -70,7 +107,17 @@ export function renderImage(r: RenderInput): ImageData {
       const v = 70 + 170 * shade[k];
       c = [v, v * 0.98, v * 0.94];
     } else if (layer === 'elevation') {
-      c = elevColor((g.z[k] - r.zmin) / Math.max(1e-6, r.zmax - r.zmin)).map((v) => v * s) as RGB;
+      c = pixel('elevflat', g.z[k], shade[k], 0, r.zmin, r.zmax);
+    } else if (layer === 'elevshade') {
+      c = pixel('elevshade', g.z[k], shade[k], 0, r.zmin, r.zmax);
+    } else if (layer === 'slope') {
+      c = pixel('slope', g.z[k], shade[k], r.slope ? r.slope[k] : 0, r.zmin, r.zmax);
+    } else if (layer === 'watershed' && r.basins) {
+      const b = r.basins[k];
+      const hue = ((b * 137.508) % 360) / 360;
+      const q = (n: number) => { const t = (n + hue * 12) % 12; return 0.5 - 0.4 * Math.max(-1, Math.min(t - 3, 9 - t, 1)); };
+      const v = 0.65 + 0.35 * shade[k];
+      c = b < 0 ? [90, 90, 90] : [q(0) * 255 * v, q(8) * 255 * v, q(4) * 255 * v];
     } else if (layer === 'cutfill' && r.cutfill && !Number.isNaN(r.cutfill[k])) {
       c = cutFillColor(r.cutfill[k], r.cfRange).map((v) => v * (0.8 + 0.2 * shade[k])) as RGB;
     } else if (layer === 'ponding' && r.depth) {

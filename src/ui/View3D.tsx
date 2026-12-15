@@ -13,6 +13,8 @@ interface Props {
   design: Float32Array | null; // design surface z (NaN outside), same grid
   cutfill: Float32Array | null;
   units: Units;
+  onBack?: () => void;
+  start?: Surface;
 }
 
 type Surface = 'existing' | 'design';
@@ -30,10 +32,12 @@ function runFlow(input: FlowInput, onProgress: (p: number) => void): Promise<Flo
   });
 }
 
-export function View3D({ g, mask, design, cutfill, units: U }: Props) {
+export function View3D({ g, mask, design, cutfill, units: U, onBack, start }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [exag, setExag] = useState(40);
-  const [surface, setSurface] = useState<Surface>('existing');
+  const [surface, setSurface] = useState<Surface>(start ?? 'existing');
+  const [speed, setSpeed] = useState<'slow' | 'normal' | 'fast'>('normal');
+  const [more, setMore] = useState(false);
   const [rainIn, setRainIn] = useState(2); // in/h
   const [stormMin, setStormMin] = useState(60);
   const [afterMin, setAfterMin] = useState(60);
@@ -67,7 +71,7 @@ export function View3D({ g, mask, design, cutfill, units: U }: Props) {
     setBusy(`Raining on the ${s === 'design' ? 'graded' : 'existing'} field…`); setProgress(0); setCompare(null);
     try {
       const r = await runFlow(input(s), setProgress);
-      setSurface(s); setResult({ surface: s, r }); setFrameIx(r.frames.length - 1); setPlaying(false);
+      setSurface(s); setResult({ surface: s, r }); setFrameIx(0); setPlaying(true);
     } finally { setBusy(''); }
   }
 
@@ -95,11 +99,11 @@ export function View3D({ g, mask, design, cutfill, units: U }: Props) {
     const zr = Math.max(0.3, zmax - zmin);
     const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
-    const width = el.clientWidth, height = Math.max(380, Math.min(640, width * 0.62));
+    const width = el.clientWidth, height = Math.max(300, el.clientHeight);
     renderer.setSize(width, height);
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0f171b);
+    scene.background = new THREE.Color(0xe4e7ea);
     const camera = new THREE.PerspectiveCamera(45, width / height, 1, 50000);
     const span = Math.max(W, H) * cell;
     camera.position.set(span * 0.5, span * 0.6, span * 0.8);
@@ -139,10 +143,12 @@ export function View3D({ g, mask, design, cutfill, units: U }: Props) {
     };
     waterRef.current(null);
 
+    const onResize = () => { const w2 = el.clientWidth, h2 = Math.max(300, el.clientHeight); renderer.setSize(w2, h2); camera.aspect = w2 / h2; camera.updateProjectionMatrix(); };
+    window.addEventListener('resize', onResize);
     let raf = 0;
     const loop = () => { raf = requestAnimationFrame(loop); controls.update(); renderer.render(scene, camera); };
     loop();
-    return () => { cancelAnimationFrame(raf); controls.dispose(); renderer.dispose(); el.removeChild(renderer.domElement); waterRef.current = null; };
+    return () => { window.removeEventListener('resize', onResize); cancelAnimationFrame(raf); controls.dispose(); renderer.dispose(); el.removeChild(renderer.domElement); waterRef.current = null; };
   }, [sim, exag, surface]);
 
   // show the chosen frame
@@ -150,76 +156,77 @@ export function View3D({ g, mask, design, cutfill, units: U }: Props) {
   useEffect(() => { waterRef.current?.(frames ? frames[Math.min(frameIx, frames.length - 1)].depth : null); }, [frames, frameIx, sim, exag, surface]);
   useEffect(() => {
     if (!playing || !frames) return;
-    const t = setInterval(() => setFrameIx((i) => { if (i >= frames.length - 1) { setPlaying(false); return i; } return i + 1; }), 120);
+    const t = setInterval(() => setFrameIx((i) => { if (i >= frames.length - 1) { setPlaying(false); return i; } return i + 1; }), speed === 'slow' ? 260 : speed === 'fast' ? 50 : 120);
     return () => clearInterval(t);
-  }, [playing, frames]);
+  }, [playing, frames, speed]);
 
   const r = result?.r;
   const flowTxt = (q: number) => (U.sys === 'us' ? `${(q * CFS).toFixed(1)} cfs` : `${q.toFixed(2)} m³/s`);
   const depthTxt = (rr: FlowResult) => { let m = 0; for (const v of rr.maxDepth) if (v > m) m = v; return U.depth(m); };
   const fr = frames ? frames[Math.min(frameIx, frames.length - 1)] : null;
 
+  const groupKeys = Object.keys(SOIL_GROUPS);
+  const gi = groupKeys.indexOf(soilGroup);
+  const inch = (mm: number) => (U.sys === 'us' ? `${(mm / 25.4).toFixed(2)} in` : `${mm.toFixed(0)} mm`);
+  const fell = fr ? Math.min(fr.t, stormMin * 60) / 3600 * rainIn * 25.4 : 0;
+  let deep = 0, wetOver = 0;
+  if (fr) for (const v of fr.depth) { if (v > deep) deep = v; if (v > 0.0254) wetOver++; }
+  const hrs = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+
   return (
-    <div className="three">
-      <div className="row wrap">
-        <label>Surface <select value={surface} onChange={(e) => setSurface(e.target.value as Surface)}>
-          <option value="existing">Existing ground</option>
-          <option value="design" disabled={!design}>After grading (cut/fill colours)</option>
-        </select></label>
-        <label>Height × <input type="range" min={5} max={120} value={exag} onChange={(e) => setExag(+e.target.value)} /> {exag}</label>
-      </div>
+    <div className="three-full">
       <div ref={host} className="three-host" />
-      <div className="row wrap">
-        <label>Rain <input type="number" min={0.1} max={10} step={0.1} value={U.sys === 'us' ? rainIn : +(rainIn * 25.4).toFixed(0)} onChange={(e) => setRainIn(U.sys === 'us' ? +e.target.value : +e.target.value / 25.4)} /> {U.sys === 'us' ? 'in/h' : 'mm/h'}</label>
-        <label>Storm <input type="number" min={5} max={1440} value={stormMin} onChange={(e) => setStormMin(+e.target.value)} /> min</label>
-        <label>Then watch <input type="number" min={0} max={1440} value={afterMin} onChange={(e) => setAfterMin(+e.target.value)} /> min</label>
-        <label>Soil group <select value={soilGroup} onChange={(e) => setSoilGroup(e.target.value)}>{Object.entries(SOIL_GROUPS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
-        <label>Detail <select value={detail} onChange={(e) => setDetail(e.target.value as 'normal' | 'fine')}><option value="normal">Normal</option><option value="fine">Fine (slower)</option></select></label>
+      {onBack && <button className="back-map" onClick={onBack}>‹ Map</button>}
+      <div className="rain-stats">
+        <div>{busy ? busy : fr ? (fr.t <= stormMin * 60 ? 'Raining' : 'Rain stopped') : 'Ready'} {fr ? hrs(Math.round(fr.t / 60)) : '0:00'} · {inch(fell)} fell</div>
+        <div>Over {U.sys === 'us' ? '1 in' : '25 mm'}: {U.area(wetOver * sim.cell * sim.cell)} {U.areaUnit} · deepest {inch(deep * 1000)}</div>
+        <div>Ran off: {r ? inch((r.runoff / Math.max(1e-9, r.rained)) * rainIn * 25.4 * stormMin / 60) : inch(0)} · on field {r ? inch((r.stored / Math.max(1e-9, r.rained)) * rainIn * 25.4 * stormMin / 60) : inch(0)}</div>
       </div>
-      <div className="row wrap">
-        <button className="primary" disabled={!!busy} onClick={() => run(surface)}>Run rain on {surface === 'design' ? 'graded' : 'existing'} field</button>
-        <button disabled={!!busy || !design} onClick={runCompare}>Compare before and after grading</button>
-        {busy && <span className="small">{busy} {Math.round(progress * 100)}%</span>}
-      </div>
-      {frames && (
-        <div className="row wrap">
-          <button onClick={() => { if (frameIx >= frames.length - 1) setFrameIx(0); setPlaying((p) => !p); }}>{playing ? 'Pause' : 'Play'}</button>
-          <input aria-label="Time" type="range" min={0} max={frames.length - 1} value={frameIx} onChange={(e) => { setPlaying(false); setFrameIx(+e.target.value); }} style={{ flex: '1 1 240px' }} />
-          <span className="small">{fr ? `${Math.round(fr.t / 60)} min${fr.t <= stormMin * 60 ? ' · raining' : ' · rain stopped'}` : ''}</span>
+      <div className="rain-panel">
+        <div className="row">
+          <button className="blue" disabled={!!busy} onClick={() => run(surface)}>▶ Rain</button>
+          <button className="icon" title="Reset" onClick={() => { setResult(null); setCompare(null); setFrameIx(0); setPlaying(false); }}>↺</button>
+          <button className="icon" title={playing ? 'Pause' : 'Play'} disabled={!frames} onClick={() => { if (frames && frameIx >= frames.length - 1) setFrameIx(0); setPlaying((p) => !p); }}>{playing ? '❚❚' : '►'}</button>
+          {busy && <span className="small muted">{Math.round(progress * 100)}%</span>}
         </div>
-      )}
-      {r && (
-        <div className="flowstats">
-          <Hydrograph r={r} stormSec={stormMin * 60} flowTxt={flowTxt} />
-          <table className="mini">
-            <tbody>
+        <div className="seg2">
+          <button className={surface === 'existing' ? 'on' : ''} onClick={() => setSurface('existing')}>Existing</button>
+          <button className={surface === 'design' ? 'on' : ''} disabled={!design} onClick={() => setSurface('design')}>Design</button>
+        </div>
+        <div className="sl"><span>Rain</span><em>{U.sys === 'us' ? `${rainIn.toFixed(2)} in/hr` : `${(rainIn * 25.4).toFixed(0)} mm/hr`}</em></div>
+        <input type="range" min={0.1} max={6} step={0.05} value={rainIn} onChange={(e) => setRainIn(+e.target.value)} />
+        <div className="sl"><span>Storm length</span><em>{hrs(stormMin)} ({inch(rainIn * 25.4 * stormMin / 60)} total)</em></div>
+        <input type="range" min={10} max={720} step={10} value={stormMin} onChange={(e) => setStormMin(+e.target.value)} />
+        <div className="sl"><span>Soaks in</span><em>{inch(SOIL_GROUPS[soilGroup].mmH)}/hr · {SOIL_GROUPS[soilGroup].label.replace(/\s*\(.*\)$/, '')}</em></div>
+        <input type="range" min={0} max={groupKeys.length - 1} step={1} value={gi} onChange={(e) => setSoilGroup(groupKeys[+e.target.value])} />
+        <div className="seg2">
+          {(['slow', 'normal', 'fast'] as const).map((v) => <button key={v} className={speed === v ? 'on' : ''} onClick={() => setSpeed(v)}>{v[0].toUpperCase() + v.slice(1)}</button>)}
+        </div>
+        {frames && <input aria-label="Time" type="range" min={0} max={frames.length - 1} value={frameIx} onChange={(e) => { setPlaying(false); setFrameIx(+e.target.value); }} />}
+        <button className="more" onClick={() => setMore(!more)}>{more ? '▾' : '▸'} More</button>
+        {more && (
+          <div className="stack-v">
+            <label>Height × <input type="range" min={5} max={120} value={exag} onChange={(e) => setExag(+e.target.value)} /> {exag}</label>
+            <label>Then watch <input type="number" min={0} max={1440} value={afterMin} onChange={(e) => setAfterMin(+e.target.value)} /> min</label>
+            <label>Detail <select value={detail} onChange={(e) => setDetail(e.target.value as 'normal' | 'fine')}><option value="normal">Normal</option><option value="fine">Fine (slower)</option></select></label>
+            <button disabled={!!busy || !design} onClick={runCompare}>Compare before and after grading</button>
+            {r && <Hydrograph r={r} stormSec={stormMin * 60} flowTxt={flowTxt} />}
+            {r && <table className="mini"><tbody>
               <tr><th>Rain on the field</th><td>{U.vol(r.rained)} {U.volUnit}</td></tr>
-              <tr><th>Ran off the field</th><td>{U.vol(r.runoff)} {U.volUnit} ({((r.runoff / Math.max(r.rained, 1e-9)) * 100).toFixed(0)}%)</td></tr>
+              <tr><th>Ran off</th><td>{U.vol(r.runoff)} {U.volUnit} ({((r.runoff / Math.max(r.rained, 1e-9)) * 100).toFixed(0)}%)</td></tr>
               <tr><th>Soaked in</th><td>{U.vol(r.soaked)} {U.volUnit}</td></tr>
-              <tr><th>Still on the field</th><td>{U.vol(r.stored)} {U.volUnit}</td></tr>
               <tr><th>Peak outflow</th><td>{flowTxt(r.peakQ)} at {Math.round(r.peakT / 60)} min</td></tr>
-              <tr><th>Standing water at the end</th><td>{U.area(r.endWetArea)} {U.areaUnit} deeper than {U.depth(0.015)}</td></tr>
               <tr><th>Deepest water</th><td>{depthTxt(r)}</td></tr>
-            </tbody>
-          </table>
-        </div>
-      )}
-      {compare && (
-        <table className="mini compare">
-          <thead><tr><th /><th>Existing</th><th>After grading</th></tr></thead>
-          <tbody>
-            <tr><th>Peak outflow</th><td>{flowTxt(compare.before.peakQ)}</td><td>{flowTxt(compare.after.peakQ)}</td></tr>
-            <tr><th>Ran off</th><td>{U.vol(compare.before.runoff)} {U.volUnit}</td><td>{U.vol(compare.after.runoff)} {U.volUnit}</td></tr>
-            <tr><th>Standing water at the end</th><td>{U.area(compare.before.endWetArea)} {U.areaUnit}</td><td>{U.area(compare.after.endWetArea)} {U.areaUnit}</td></tr>
-            <tr><th>Water left on the field</th><td>{U.vol(compare.before.stored)} {U.volUnit}</td><td>{U.vol(compare.after.stored)} {U.volUnit}</td></tr>
-            <tr><th>Deepest water</th><td>{depthTxt(compare.before)}</td><td>{depthTxt(compare.after)}</td></tr>
-          </tbody>
-        </table>
-      )}
-      <p className="muted small">
-        Shallow-water model (local inertial, Bates et al. 2010) with Manning's n 0.035 on a {U.dist(sim.cell)} grid inside the field. Water leaving the field edge counts as runoff.
-        Soak-in uses the NRCS TR-55 minimum rate for the soil group. Lidar can't see culverts or tile, so real drainage may be better. Drag to orbit, scroll to zoom.
-      </p>
+            </tbody></table>}
+            {compare && <table className="mini"><thead><tr><th /><th>Existing</th><th>Graded</th></tr></thead><tbody>
+              <tr><th>Peak outflow</th><td>{flowTxt(compare.before.peakQ)}</td><td>{flowTxt(compare.after.peakQ)}</td></tr>
+              <tr><th>Ran off</th><td>{U.vol(compare.before.runoff)}</td><td>{U.vol(compare.after.runoff)}</td></tr>
+              <tr><th>Standing at end</th><td>{U.area(compare.before.endWetArea)}</td><td>{U.area(compare.after.endWetArea)}</td></tr>
+            </tbody></table>}
+            <p className="muted small">Shallow-water model (local inertial, Bates et al. 2010), Manning's n 0.035, {U.dist(sim.cell)} grid. Drag to orbit, scroll to zoom.</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
