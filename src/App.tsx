@@ -51,11 +51,11 @@ function sampleDataset(): { ds: Dataset; boundary: Pt[] } {
 const mm = (p: Pt): Pt => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000];
 const fmt = (v: number) => Math.round(v).toLocaleString('en-US');
 
-// In the hosted demo (a claude.ai artifact) files go through the viewer's `downloads` capability;
+// In a hosted preview that provides a `downloads` capability, files go through it;
 // everywhere else a normal browser download is used.
-type ClaudeHost = { use: (n: string) => Promise<{ save: (r: { filename: string; data: Blob | string }) => Promise<unknown> } | null> };
+type PreviewHost = { use: (n: string) => Promise<{ save: (r: { filename: string; data: Blob | string }) => Promise<unknown> } | null> };
 async function download(name: string, data: Blob | string, type = 'text/plain'): Promise<string | null> {
-  const host = (window as unknown as { claude?: ClaudeHost }).claude;
+  const host = (window as unknown as { claude?: PreviewHost }).claude;
   if (host?.use) {
     const dl = await host.use('downloads').catch(() => null);
     if (!dl) return 'Downloads are not available in this view. Use Copy GeoJSON, or run the app locally.';
