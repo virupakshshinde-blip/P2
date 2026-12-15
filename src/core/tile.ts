@@ -10,6 +10,7 @@ export interface TileSpec {
   dcMmDay: number; // drainage coefficient, mm/day
   n: number; // Manning's n of the pipe (corrugated PE ~0.015)
   lateralMm: number; // lateral pipe size, mm
+  angle?: number; // degrees between laterals and the main (90 = square, 45 = herringbone)
 }
 
 export const PIPE_SIZES_IN = [4, 5, 6, 8, 10, 12, 15, 18, 24, 30];
@@ -97,8 +98,11 @@ export function tileLayout(g: Grid, boundary: Pt[], main: Pt[], spec: TileSpec):
     for (let t = Math.max(0, first); t <= L; t += spec.spacing) {
       const p: Pt = [ax + ux * t, ay + uy * t];
       if (!pointInPolygon(p[0], p[1], boundary)) continue;
+      const th = ((spec.angle ?? 90) * Math.PI) / 180;
       for (const sgn of [1, -1]) {
-        const dir: Pt = [-uy * sgn, ux * sgn];
+        // laterals leave the main at the set angle, leaning upstream (the main runs downstream along u)
+        const c = Math.cos(th), sn = Math.sin(th) * sgn;
+        const dir: Pt = [-ux * c - uy * sn, -uy * c + ux * sn];
         const reach = rayToEdge(p, dir, boundary);
         if (!Number.isFinite(reach) || reach < spec.spacing / 2) continue;
         const end: Pt = [p[0] + dir[0] * (reach - 1), p[1] + dir[1] * (reach - 1)];
@@ -180,4 +184,101 @@ export function tileGeoJson(lay: TileLayout, toLonLat: (p: Pt) => Pt): string {
       geometry: { type: 'LineString', coordinates: r.pts.map(toLonLat).map(([x, y]) => [+x.toFixed(7), +y.toFixed(7)]) },
     })),
   });
+}
+
+/** Recommended lateral spacing (m) by soil texture, rule-of-thumb values from drainage guides. */
+export const SOIL_SPACING_FT: Record<string, number> = {
+  Sand: 150, 'Loamy sand': 130, 'Sandy loam': 115, Loam: 100, 'Silt loam': 90, Silt: 85, 'Sandy clay loam': 80,
+  'Clay loam': 70, 'Silty clay loam': 65, 'Sandy clay': 60, 'Silty clay': 55, Clay: 45,
+};
+export function spacingQuality(spacingFt: number, soil: string): string {
+  const rec = SOIL_SPACING_FT[soil] ?? 90;
+  const r = spacingFt / rec;
+  return r < 0.8 ? 'tight · costly' : r > 1.2 ? 'wide · slow' : 'good';
+}
+
+/** Parallel pattern: the main runs along the lowest edge of the field, laterals cross the whole field. */
+export function parallelMain(g: Grid, boundary: Pt[]): Pt[] {
+  let best: Pt[] = [], bestZ = Infinity;
+  const cx = boundary.reduce((s, p) => s + p[0], 0) / boundary.length, cy = boundary.reduce((s, p) => s + p[1], 0) / boundary.length;
+  for (let a = 0, b = boundary.length - 1; a < boundary.length; b = a++) {
+    const p = boundary[b], q = boundary[a];
+    if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 20) continue;
+    let z = 0, n = 0;
+    for (let t = 0; t <= 10; t++) { const v = sample(g, p[0] + ((q[0] - p[0]) * t) / 10, p[1] + ((q[1] - p[1]) * t) / 10); if (!Number.isNaN(v)) { z += v; n++; } }
+    if (n && z / n < bestZ) { bestZ = z / n; best = [p, q]; }
+  }
+  if (!best.length) return [];
+  // pull the main 3 m inside the field
+  const inset = (p: Pt): Pt => { const dx = cx - p[0], dy = cy - p[1], L = Math.hypot(dx, dy) || 1; return [p[0] + (dx / L) * 3, p[1] + (dy / L) * 3]; };
+  return best.map(inset);
+}
+
+/** Herringbone pattern: the main follows the field's biggest drainage way, from its top to the outlet. */
+export function valleyMain(g: Grid, mask: Uint8Array, dir: Int8Array, accum: Float32Array, DI: number[], DJ: number[]): Pt[] {
+  let out = -1;
+  for (let k = 0; k < mask.length; k++) if (mask[k] && (out < 0 || accum[k] > accum[out])) out = k;
+  if (out < 0) return [];
+  // walk up the largest tributary from the outlet
+  const path = [out];
+  const up = new Map<number, number[]>();
+  for (let k = 0; k < dir.length; k++) {
+    const d = dir[k]; if (d < 0 || !mask[k]) continue;
+    const i = k % g.w, j = (k - i) / g.w, nk = (j + DJ[d]) * g.w + i + DI[d];
+    if (!up.has(nk)) up.set(nk, []); up.get(nk)!.push(k);
+  }
+  let k = out;
+  for (;;) {
+    const ups = up.get(k); if (!ups?.length) break;
+    let b = ups[0]; for (const u of ups) if (accum[u] > accum[b]) b = u;
+    if (accum[b] < 20) break;
+    path.push(b); k = b;
+  }
+  path.reverse();
+  const pts = path.map((q): Pt => { const i = q % g.w, j = (q - i) / g.w; return [g.x0 + (i + 0.5) * g.cell, g.yTop - (j + 0.5) * g.cell]; });
+  // thin the stair-steps
+  const thin: Pt[] = [pts[0]];
+  for (let n = 1; n < pts.length; n++) if (n === pts.length - 1 || Math.hypot(pts[n][0] - thin[thin.length - 1][0], pts[n][1] - thin[thin.length - 1][1]) > 25) thin.push(pts[n]);
+  return thin;
+}
+
+/** Targeted pattern: pipe only along the drainage ways inside the field, each piece sized for the area above it. */
+export function targetedLayout(g: Grid, mask: Uint8Array, dir: Int8Array, accum: Float32Array, DI: number[], DJ: number[], spec: TileSpec, minAreaM2 = 8000): TileLayout | null {
+  const thr = minAreaM2 / (g.cell * g.cell);
+  const dc = spec.dcMmDay / 1000 / 86400;
+  const isCh = (k: number) => mask[k] === 1 && accum[k] >= thr;
+  const runs: TileRun[] = [];
+  const lengthBySize = new Map<number, number>();
+  const pt = (k: number): Pt => { const i = k % g.w, j = (k - i) / g.w; return [g.x0 + (i + 0.5) * g.cell, g.yTop - (j + 0.5) * g.cell]; };
+  const next = (k: number) => { const d = dir[k]; if (d < 0) return -1; const i = k % g.w, j = (k - i) / g.w; const nk = (j + DJ[d]) * g.w + i + DI[d]; return isCh(nk) ? nk : -1; };
+  let outlet = -1;
+  const hasUp = new Uint8Array(mask.length);
+  for (let k = 0; k < mask.length; k++) { if (!isCh(k)) continue; const nk = next(k); if (nk >= 0) hasUp[nk] = 1; else if (outlet < 0 || accum[k] > accum[outlet]) outlet = k; }
+  const seen = new Uint8Array(mask.length);
+  const sizeAt = (k: number, nk: number) => {
+    const L = g.cell * (Math.abs((k % g.w) - (nk % g.w)) + Math.abs(Math.floor(k / g.w) - Math.floor(nk / g.w)) > 1 ? Math.SQRT2 : 1);
+    return { L, size: sizeFor(accum[k] * g.cell * g.cell * dc, spec.minGrade, spec.n) };
+  };
+  for (let h = 0; h < mask.length; h++) {
+    if (!isCh(h) || hasUp[h]) continue;
+    let k = h, cur: TileRun | null = null;
+    while (k >= 0) {
+      const nk = next(k);
+      if (nk < 0) break;
+      const { L, size } = sizeAt(k, nk);
+      if (!cur || cur.sizeIn !== size) {
+        cur = { kind: 'main', pts: [pt(k)], length: 0, sizeIn: size, invertStart: g.z[k] - spec.depth, invertEnd: g.z[k] - spec.depth, maxCover: spec.depth };
+        runs.push(cur);
+      }
+      cur.pts.push(pt(nk)); cur.length += L; cur.invertEnd = g.z[nk] - spec.depth;
+      lengthBySize.set(size, (lengthBySize.get(size) ?? 0) + L);
+      const stop = seen[nk];
+      seen[k] = 1;
+      if (stop) break;
+      k = nk;
+    }
+  }
+  if (outlet < 0) return null;
+  const area = accum[outlet] * g.cell * g.cell;
+  return { runs, outlet: pt(outlet), outletInvert: g.z[outlet] - spec.depth, drainedArea: area, peakFlow: area * dc, lengthBySize };
 }

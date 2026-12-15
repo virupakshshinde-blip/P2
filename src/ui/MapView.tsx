@@ -10,8 +10,9 @@ import type { Units } from '../core/units';
 import type { Levee } from '../core/levees';
 import { lonLatToUtm, utmToLonLat } from '../core/utm';
 import { renderImage, RenderInput } from './render';
+import { makeLidarLayer, repaint, lidarAt, LidarStyle } from './lidarLayer';
 
-export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile' | 'pond' | 'tile';
+export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile' | 'pond' | 'tile' | 'ditch' | 'dam' | 'culvert' | 'drain' | 'well';
 export type Basemap = 'esri' | 'usgs' | 'none';
 
 const BASEMAPS: Record<Exclude<Basemap, 'none'>, { url: string; attribution: string; maxNative: number }> = {
@@ -31,6 +32,8 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   shade: Float32Array;
   zone: number;
   segs: Segment[];
+  segsDesign?: Segment[];
+  flowArea?: number;
   drainage: Drainage | null;
   showFlow: boolean;
   boundary: Pt[];
@@ -64,10 +67,26 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   onTileMain: (l: Pt[]) => void;
   /** Move the map here (lat, lon); key changes trigger the move. */
   goto: { lat: number; lon: number; z: number; key: number } | null;
+  /** Map-wide lidar: 0 = off. */
+  lidarOpacity: number;
+  lidarStyle: LidarStyle;
+  blend: boolean;
+  satellite: boolean;
+  counties: boolean;
+  roads: boolean;
+  onFinishBoundary: () => void;
+  onCancelBoundary: () => void;
+  onEditLine: (kind: 'ditch' | 'dam' | 'culvert' | 'drain' | 'well', pts: Pt[]) => void;
+  edits: { kind: string; pts: Pt[] }[];
+  well: Pt | null;
+  onMap?: (m: L.Map) => void;
+  /** Extra text for the bottom readout (design, cut/fill) at a UTM point. */
+  fieldInfo: (x: number, y: number) => string;
 }
 
 /** Main colour by nominal size (inches). */
-const TILE_COLOURS: Record<number, string> = { 4: '#1a6dff', 5: '#1a6dff', 6: '#2ad17a', 8: '#ffd400', 10: '#ff9a1a', 12: '#ff4d1a', 15: '#e0115f', 18: '#b100e8', 24: '#6a00ff', 30: '#222' };
+export const TILE_COLOURS: Record<number, string> = { 4: '#ffd23f', 5: '#ff9f1c', 6: '#7ee03a', 8: '#3ad7e0', 10: '#ff3b3b', 12: '#c13bff', 15: '#ffffff', 18: '#ffffff', 24: '#ffffff', 30: '#ffffff' };
+const EDIT_COLOURS: Record<string, string> = { ditch: '#3aa0ff', dam: '#b5651d', culvert: '#ffd23f', drain: '#ff3b3b', well: '#3aa0ff' };
 
 /** Map workspace: satellite imagery with the elevation analysis drawn on top, plus drawing tools. */
 export function MapView(p: MapViewProps) {
@@ -78,6 +97,9 @@ export function MapView(p: MapViewProps) {
   const vectors = useRef<L.LayerGroup | null>(null);
   const stakeLayer = useRef<L.LayerGroup | null>(null);
   const [hover, setHover] = useState('');
+  const [pins, setPins] = useState<{ lat: number; lon: number; z: number }[]>([]);
+  const lidar = useRef<L.GridLayer | null>(null);
+  const refs = useRef<Record<string, L.TileLayer>>({});
   const [moves, setMoves] = useState(0); // bumps on every pan/zoom so stake labels follow the view
   const [draft, setDraft] = useState<Pt[]>([]); // section line being drawn
   const live = useRef(p);
@@ -88,6 +110,15 @@ export function MapView(p: MapViewProps) {
     else if (q.mode === 'profile') q.onProfileLine(d);
     else if (q.mode === 'pond') q.onPondLine(d);
     else if (q.mode === 'tile') q.onTileMain(d);
+    else if (q.mode === 'ditch' || q.mode === 'dam' || q.mode === 'culvert') q.onEditLine(q.mode, d);
+  };
+  const LINE_MODES: DrawMode[] = ['sections', 'profile', 'pond', 'tile', 'ditch', 'dam', 'culvert'];
+  const fmtElev = (zm: number) => `${(zm * 3.280839895).toFixed(2)} ft (${zm.toFixed(2)} m)`;
+  const heightAt = (ll: L.LatLng) => {
+    const q = live.current, [x, y] = toUtm(ll);
+    const gx = (x - q.g.x0) / q.g.cell, gy = (q.g.yTop - y) / q.g.cell;
+    if (gx >= 0 && gy >= 0 && gx < q.g.w && gy < q.g.h) { const v = q.g.z[Math.floor(gy) * q.g.w + Math.floor(gx)]; if (v === v) return v; }
+    return lidarAt(ll.lat, ll.lng);
   };
 
   const toLL = (q: Pt): L.LatLngTuple => { const [lon, lat] = utmToLonLat(q[0], q[1], p.zone); return [lat, lon]; };
@@ -95,19 +126,19 @@ export function MapView(p: MapViewProps) {
 
   // pixel colours for the whole grid, rebuilt when the layer or data change
   const img = useMemo(() => {
-    const im = renderImage({ g: p.g, layer: p.layer, shade: p.shade, mask: p.mask, zmin: p.zmin, zmax: p.zmax, cutfill: p.cutfill, cfRange: p.cfRange, depth: p.depth });
+    const im = renderImage({ g: p.g, layer: p.layer, shade: p.shade, mask: p.mask, zmin: p.zmin, zmax: p.zmax, cutfill: p.cutfill, cfRange: p.cfRange, depth: p.depth, slope: p.slope, basins: p.basins });
     // on the map, let the imagery show outside the field
     if (p.mask) {
-      const a = p.layer === 'cutfill' ? 0 : 110;
+      const a = 0;
       for (let k = 0; k < p.mask.length; k++) if (!p.mask[k]) im.data[k * 4 + 3] = Math.min(im.data[k * 4 + 3], a);
     }
     return im;
-  }, [p.g, p.layer, p.shade, p.mask, p.zmin, p.zmax, p.cutfill, p.cfRange, p.depth]);
+  }, [p.g, p.layer, p.shade, p.mask, p.zmin, p.zmax, p.cutfill, p.cfRange, p.depth, p.slope, p.basins]);
   // flow segments in cell units, only for well-drained channels
   const flowSegs = useMemo(() => {
     const d = p.drainage, g = p.g;
     if (!d || !p.showFlow) return [] as { i: number; j: number; d: number; w: number }[];
-    const thr = Math.max(4, 6000 / (g.cell * g.cell));
+    const thr = Math.max(4, (p.flowArea ?? 6000) / (g.cell * g.cell));
     const out: { i: number; j: number; d: number; w: number }[] = [];
     for (let j = 0; j < g.h; j++)
       for (let i = 0; i < g.w; i++) {
@@ -116,27 +147,49 @@ export function MapView(p: MapViewProps) {
         out.push({ i, j, d: d.dir[k], w: Math.min(4, 0.8 + Math.log10(d.accum[k] / thr) * 1.6) });
       }
     return out;
-  }, [p.drainage, p.showFlow, p.g, p.mask]);
+  }, [p.drainage, p.showFlow, p.g, p.mask, p.flowArea]);
 
   // create the map once
   useEffect(() => {
     const m = L.map(el.current!, { zoomControl: false, doubleClickZoom: false, preferCanvas: true, maxZoom: 21, zoomSnap: 0.25, wheelPxPerZoomLevel: 120 });
     m.attributionControl.setPrefix(false);
-    L.control.zoom({ position: 'bottomright' }).addTo(m);
+    L.control.zoom({ position: 'topright' }).addTo(m);
+    const Locate = L.Control.extend({
+      onAdd() {
+        const b = L.DomUtil.create('a', 'leaflet-locate');
+        b.href = '#'; b.title = 'My location'; b.setAttribute('role', 'button');
+        b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>';
+        L.DomEvent.on(b, 'click', (e) => { L.DomEvent.stop(e); navigator.geolocation?.getCurrentPosition((p) => m.setView([p.coords.latitude, p.coords.longitude], 16)); });
+        const wrap = L.DomUtil.create('div', 'leaflet-bar'); wrap.appendChild(b); return wrap;
+      },
+    });
+    new Locate({ position: 'topright' }).addTo(m);
     L.control.scale({ imperial: true, metric: true, position: 'bottomright' }).addTo(m);
+    m.createPane('lidarPane').style.zIndex = '250';
+    m.createPane('refPane').style.zIndex = '420';
+    m.getPane('refPane')!.style.pointerEvents = 'none';
+    live.current.onMap?.(m);
     vectors.current = L.layerGroup().addTo(m);
     stakeLayer.current = L.layerGroup().addTo(m);
     map.current = m;
     m.on('moveend', () => setMoves((v) => v + 1));
-    m.on('mousemove', (e: L.LeafletMouseEvent) => { const [x, y] = toUtm(e.latlng); setHover(live.current.readout(x, y)); });
+    m.on('mousemove', (e: L.LeafletMouseEvent) => {
+      const v = heightAt(e.latlng), [x, y] = toUtm(e.latlng), extra = live.current.fieldInfo(x, y);
+      setHover(`${v === v ? fmtElev(v) : 'no lidar here'} · ${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}${extra ? ' · ' + extra : ''}`);
+    });
     m.on('mouseout', () => setHover(''));
     m.on('click', (e: L.LeafletMouseEvent) => {
       const q = live.current, pt = toUtm(e.latlng);
       if (q.mode === 'boundary') q.onBoundary([...q.boundary, pt]);
-      else if (q.mode === 'sections' || q.mode === 'profile' || q.mode === 'pond' || q.mode === 'tile') setDraft((d) => [...d, pt]);
+      else if (LINE_MODES.includes(q.mode)) setDraft((d) => [...d, pt]);
+      else if (q.mode === 'drain' || q.mode === 'well') q.onEditLine(q.mode, [pt]);
+      else if (q.mode === 'none') { const v = heightAt(e.latlng); if (v === v) setPins((ps) => [...ps.slice(-9), { lat: e.latlng.lat, lon: e.latlng.lng, z: v }]); }
     });
+    m.on('contextmenu', () => { if (live.current.mode === 'none') setPins([]); });
     m.on('dblclick', () => {
-      if (live.current.mode !== 'sections' && live.current.mode !== 'profile' && live.current.mode !== 'pond' && live.current.mode !== 'tile') return;
+      const q = live.current;
+      if (q.mode === 'boundary') { if (q.boundary.length >= 3) q.onFinishBoundary(); return; }
+      if (!LINE_MODES.includes(q.mode)) return;
       setDraft((d) => { if (d.length >= 2) finishLine(d); return []; });
     });
     return () => { m.remove(); map.current = null; };
@@ -147,12 +200,50 @@ export function MapView(p: MapViewProps) {
     const m = map.current!;
     base.current?.remove();
     base.current = null;
-    if (p.basemap !== 'none') {
+    if (p.basemap !== 'none' && p.satellite) {
       const b = BASEMAPS[p.basemap];
       base.current = L.tileLayer(b.url, { maxZoom: 21, maxNativeZoom: b.maxNative, attribution: b.attribution, crossOrigin: true }).addTo(m);
       base.current.bringToBack();
     }
-  }, [p.basemap]);
+  }, [p.basemap, p.satellite]);
+
+  // reference overlays: roads and place labels from Esri, county lines from the US Census TIGERweb service
+  useEffect(() => {
+    const m = map.current!;
+    const want: Record<string, boolean> = { roads: p.roads, labels: p.roads, counties: p.counties };
+    const make: Record<string, () => L.TileLayer> = {
+      roads: () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { pane: 'refPane', maxZoom: 21, maxNativeZoom: 19 }),
+      labels: () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { pane: 'refPane', maxZoom: 21, maxNativeZoom: 19 }),
+      counties: () => {
+        const T = L.TileLayer.extend({
+          getTileUrl(c: L.Coords) {
+            const size = 40075016.68557849 / 2 ** c.z, x0 = -20037508.342789244 + c.x * size, y1 = 20037508.342789244 - c.y * size;
+            return `https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/export?bbox=${x0},${y1 - size},${x0 + size},${y1}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&f=image`;
+          },
+        });
+        return new (T as unknown as new (u: string, o: L.TileLayerOptions) => L.TileLayer)('', { pane: 'refPane', maxZoom: 21, minZoom: 4 });
+      },
+    };
+    for (const k of Object.keys(make)) {
+      if (want[k] && !refs.current[k]) refs.current[k] = make[k]().addTo(m);
+      if (!want[k] && refs.current[k]) { refs.current[k].remove(); delete refs.current[k]; }
+    }
+  }, [p.roads, p.counties]);
+
+  // map-wide lidar
+  const styleRef = useRef(p.lidarStyle);
+  styleRef.current = p.lidarStyle;
+  useEffect(() => {
+    const m = map.current!;
+    if (p.lidarOpacity > 0 && !lidar.current) lidar.current = makeLidarLayer(() => styleRef.current).addTo(m);
+    if (p.lidarOpacity <= 0 && lidar.current) { lidar.current.remove(); lidar.current = null; }
+    lidar.current?.setOpacity(p.lidarOpacity);
+  }, [p.lidarOpacity]);
+  useEffect(() => { if (lidar.current) repaint(lidar.current, p.lidarStyle); }, [p.lidarStyle]);
+  useEffect(() => {
+    const m = map.current!;
+    m.getContainer().classList.toggle('blend', p.blend);
+  }, [p.blend]);
 
   // fit to a newly loaded field
   useEffect(() => {
@@ -165,7 +256,7 @@ export function MapView(p: MapViewProps) {
   useEffect(() => {
     const m = map.current!;
     overlay.current?.remove();
-    const g = p.g, segs = p.segs, edges = p.sectionEdges, data = img.data, pw = p.pondWater;
+    const g = p.g, segs = p.segs, segs2 = p.segsDesign ?? [], cfMode = p.layer === 'cutfill', edges = p.sectionEdges, data = img.data, pw = p.pondWater;
     const Layer = L.GridLayer.extend({
       createTile(coords: L.Coords) {
         const c = document.createElement('canvas');
@@ -223,7 +314,8 @@ export function MapView(p: MapViewProps) {
           }
           ctx.stroke();
         };
-        if (segs.length && pxPerCell > 0.35) drawSegs(segs, 'rgba(20,22,26,0.55)', 0.9);
+        if (segs.length && pxPerCell > 0.35) drawSegs(segs, cfMode ? 'rgba(255,255,255,0.75)' : 'rgba(20,22,26,0.55)', 0.9);
+        if (segs2.length && pxPerCell > 0.35) drawSegs(segs2, 'rgba(255,170,60,0.9)', 1.1);
         if (edges.length) drawSegs(edges, 'rgba(255,255,255,0.95)', 2.2);
         const fl = flowSegsRef.current;
         if (fl.length && pxPerCell > 0.2) {
@@ -241,7 +333,7 @@ export function MapView(p: MapViewProps) {
     const layer = new (Layer as unknown as new (o: L.GridLayerOptions) => L.GridLayer)({ opacity: p.opacity, maxZoom: 21, zIndex: 300 });
     layer.addTo(m);
     overlay.current = layer;
-  }, [img, p.segs, p.sectionEdges, flowSegs, p.pondWater]);
+  }, [img, p.segs, p.segsDesign, p.sectionEdges, flowSegs, p.pondWater]);
   const flowSegsRef = useRef(flowSegs);
   flowSegsRef.current = flowSegs;
 
@@ -255,11 +347,14 @@ export function MapView(p: MapViewProps) {
     const editing = p.mode === 'boundary';
     if (p.boundary.length) {
       const ll = p.boundary.map(toLL);
-      if (editing) L.polyline(ll, { color: '#ffffff', weight: 3, dashArray: '6 5' }).addTo(v);
-      else L.polygon(ll, { color: '#ffffff', weight: 3, fill: false, interactive: false }).addTo(v);
+      if (editing) L.polyline(ll, { color: '#ffd23f', weight: 2.5, dashArray: '6 5' }).addTo(v);
+      else {
+        L.polygon(ll, { color: '#ffd23f', weight: 2.5, fill: false, interactive: false }).addTo(v);
+        ll.forEach((q, n) => L.marker(q, { interactive: false, icon: L.divIcon({ className: 'vnum', html: String(n + 1), iconSize: [18, 18] }) }).addTo(v));
+      }
       if (editing)
         p.boundary.forEach((q, n) => {
-          const mk = L.marker(toLL(q), { draggable: true, icon: L.divIcon({ className: 'vtx', iconSize: [14, 14] }) }).addTo(v);
+          const mk = L.marker(toLL(q), { draggable: true, icon: L.divIcon({ className: 'vnum', html: String(n + 1), iconSize: [18, 18] }) }).addTo(v);
           mk.on('dragend', () => { const b = [...live.current.boundary]; b[n] = toUtm(mk.getLatLng()); live.current.onBoundary(b); });
           mk.on('contextmenu', () => live.current.onBoundary(live.current.boundary.filter((_, k) => k !== n)));
         });
@@ -281,14 +376,23 @@ export function MapView(p: MapViewProps) {
       L.marker(toLL(p.profileLine[0]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'A', iconSize: [16, 16] }) }).addTo(v);
       L.marker(toLL(p.profileLine[p.profileLine.length - 1]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'B', iconSize: [16, 16] }) }).addTo(v);
     }
-    if (draft.length) L.polyline(draft.map(toLL), { color: '#ffcf33', weight: 3, dashArray: '6 5' }).addTo(v);
+    for (const e of p.edits) {
+      if (e.pts.length === 1) L.circleMarker(toLL(e.pts[0]), { radius: 6, color: '#fff', weight: 2, fillColor: EDIT_COLOURS[e.kind], fillOpacity: 1, interactive: false }).addTo(v);
+      else L.polyline(e.pts.map(toLL), { color: EDIT_COLOURS[e.kind], weight: e.kind === 'dam' ? 6 : 4, interactive: false }).addTo(v);
+    }
+    if (p.well) L.marker(toLL(p.well), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'Well', iconSize: [34, 16] }) }).addTo(v);
+    for (const q of pins) L.marker([q.lat, q.lon], { interactive: false, icon: L.divIcon({ className: 'pin', html: `<span>${(q.z * 3.280839895).toFixed(2)} ft</span><i></i>`, iconSize: [0, 0] }) }).addTo(v);
+    if (draft.length) {
+      L.polyline(draft.map(toLL), { color: '#ffffff', weight: 2.5, dashArray: '6 5' }).addTo(v);
+      draft.forEach((q, n) => L.marker(toLL(q), { interactive: false, icon: L.divIcon({ className: 'vnum', html: String(n + 1), iconSize: [18, 18] }) }).addTo(v));
+    }
     for (const q of p.surveyPts) L.circleMarker(toLL(q), { radius: 3, color: '#14161a', weight: 1, fillColor: '#ffcf33', fillOpacity: 1, interactive: false }).addTo(v);
     if (p.showFlow)
       p.ponds.forEach((pd, n) => {
         const x = p.g.x0 + (pd.ci + 0.5) * p.g.cell, y = p.g.yTop - (pd.cj + 0.5) * p.g.cell;
         L.marker(toLL([x, y]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: `P${n + 1}`, iconSize: [26, 16] }) }).addTo(v);
       });
-  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing, p.tileMain, p.tileRuns, p.tileOutlet]);
+  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing, p.tileMain, p.tileRuns, p.tileOutlet, p.edits, p.well, pins]);
 
   // stake labels, only when there is room to read them
   useEffect(() => {
@@ -317,18 +421,23 @@ export function MapView(p: MapViewProps) {
   return (
     <div className="mapview">
       <div ref={el} className="mapview-map" aria-label="Field map. Draw tools add points where you click." />
-      {hover && <div className="readout">{hover}</div>}
-      {(p.mode === 'sections' || p.mode === 'profile' || p.mode === 'pond' || p.mode === 'tile') && (
+      <div className="readout">{hover || (pins.length ? `Pinned: ${fmtElev(pins[pins.length - 1].z)} · ${pins[pins.length - 1].lat.toFixed(5)}, ${pins[pins.length - 1].lon.toFixed(5)}` : 'Move over the map to read the ground height')}</div>
+      {p.mode === 'boundary' && (
         <div className="draw-hint">
-          {p.mode === 'sections' ? 'Click points along a split line (it runs on to the field edge), double-click or press Finish line.'
-            : p.mode === 'tile' ? 'Click along the tile main, from the top of the field down to the outlet, then Finish line.'
-            : p.mode === 'pond' ? (p.pondRing ? 'Click the corners of the reservoir, then Finish line.' : 'Click along the dam, across the draw from bank to bank, then Finish line.')
-            : 'Click points along the profile line, double-click or press Finish line.'}
-          {draft.length >= 2 && <button className="primary" onClick={() => { finishLine(draft); setDraft([]); }}>Finish line</button>}
-          {draft.length > 0 && <button onClick={() => setDraft([])}>Cancel line</button>}
+          <span>{p.boundary.length < 3 ? `Tap the field corners (${p.boundary.length + 1} of 3+) · double-click the last one` : `${p.boundary.length} corners · double-click or Done to calculate`}</span>
+          <button disabled={!p.boundary.length} onClick={() => p.onBoundary(p.boundary.slice(0, -1))}>Undo</button>
+          <button onClick={p.onCancelBoundary}>Cancel</button>
+          <button className="primary" disabled={p.boundary.length < 3} onClick={p.onFinishBoundary}>Done</button>
         </div>
       )}
-      {p.mode === 'boundary' && <div className="draw-hint">Click the field corners. Drag a corner to move it, right-click to delete it.</div>}
+      {(LINE_MODES.includes(p.mode) || p.mode === 'drain' || p.mode === 'well') && (
+        <div className="draw-hint">
+          <span>{p.mode === 'drain' ? 'Tap where water leaves the field (a drain or inlet)' : p.mode === 'well' ? 'Tap where the well is' : draft.length === 0 ? `Tap the map to place point 1${p.mode === 'pond' ? (p.pondRing ? ' of the reservoir' : ' of the dam') : p.mode === 'tile' ? ' of the main (top end first)' : p.mode === 'ditch' ? ' of the ditch' : p.mode === 'dam' ? ' of the dam' : p.mode === 'culvert' ? ' of the culvert' : ''}` : `${draft.length} point${draft.length > 1 ? 's' : ''} · double-click or Done to finish`}</span>
+          <button disabled={!draft.length} onClick={() => setDraft((d) => d.slice(0, -1))}>Undo</button>
+          <button onClick={() => setDraft([])}>Clear</button>
+          <button className="primary" disabled={draft.length < 2 && LINE_MODES.includes(p.mode)} onClick={() => { if (draft.length >= 2) finishLine(draft); setDraft([]); }}>Done</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -337,8 +446,15 @@ export function MapView(p: MapViewProps) {
 export async function geocode(q: string): Promise<[number, number] | null> {
   const m = /^\s*(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)\s*$/.exec(q);
   if (m) return [+m[1], +m[2]];
-  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
+  const j = await suggest(q);
+  return j.length ? [j[0].lat, j[0].lon] : null;
+}
+
+export interface Place { name: string; lat: number; lon: number; zoom: number }
+/** Place suggestions for the Go to box (OpenStreetMap Nominatim). */
+export async function suggest(q: string): Promise<Place[]> {
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`);
   if (!r.ok) throw new Error(`search HTTP ${r.status}`);
-  const j = (await r.json()) as { lat: string; lon: string }[];
-  return j.length ? [+j[0].lat, +j[0].lon] : null;
+  const j = (await r.json()) as { lat: string; lon: string; display_name: string; class: string; type: string }[];
+  return j.map((p) => ({ name: p.display_name, lat: +p.lat, lon: +p.lon, zoom: p.type === 'country' ? 5 : p.type === 'state' || p.type === 'administrative' ? 7 : p.class === 'place' ? 12 : 15 }));
 }

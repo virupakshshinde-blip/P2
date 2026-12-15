@@ -161,3 +161,75 @@ export function analyseDrainage(z: ArrayLike<number>, w: number, h: number, cell
 }
 
 export { DI, DJ };
+
+/**
+ * Watersheds inside the field: every cell is labelled by the field outlet its water leaves through
+ * (the last in-field cell on its D8 path). Basins under `minCells` get -1.
+ */
+export function watersheds(dir: Int8Array, w: number, h: number, mask: Uint8Array | null, minCells = 50): { basin: Int32Array; count: number } {
+  const n = w * h, basin = new Int32Array(n).fill(-2);
+  const outletOf = (k0: number) => {
+    const path: number[] = [];
+    let k = k0;
+    for (let guard = 0; guard < n; guard++) {
+      if (basin[k] !== -2) { const b = basin[k]; for (const q of path) basin[q] = b; return; }
+      path.push(k);
+      const d = dir[k];
+      if (d < 0) break;
+      const i = k % w, j = (k - i) / w, nk = (j + DJ[d]) * w + i + DI[d];
+      if (mask && !mask[nk]) break;
+      k = nk;
+    }
+    const b = path[path.length - 1];
+    for (const q of path) basin[q] = b;
+  };
+  for (let k = 0; k < n; k++) if (basin[k] === -2 && (!mask || mask[k]) && dir[k] !== undefined) outletOf(k);
+  const size = new Map<number, number>();
+  for (let k = 0; k < n; k++) if (basin[k] >= 0 && (!mask || mask[k])) size.set(basin[k], (size.get(basin[k]) ?? 0) + 1);
+  const ids = new Map<number, number>();
+  [...size].sort((a, b) => b[1] - a[1]).forEach(([o, c]) => { if (c >= minCells) ids.set(o, ids.size); });
+  for (let k = 0; k < n; k++) basin[k] = (!mask || mask[k]) && basin[k] >= 0 ? (ids.get(basin[k]) ?? -1) : -1;
+  return { basin, count: ids.size };
+}
+
+export type EditKind = 'ditch' | 'dam' | 'culvert' | 'drain';
+export interface DrainEdit { kind: EditKind; pts: [number, number][]; depth: number } // pts in grid cell coordinates (i, j)
+
+/** Apply ditches (cut), dams (raise), culverts (open a path at the lower end's height) and drains (outlets) to a copy of z. */
+export function applyEdits(z: Float32Array, w: number, h: number, edits: DrainEdit[]): Float32Array {
+  const out = Float32Array.from(z);
+  const cellsOn = (pts: [number, number][]) => {
+    const list: number[] = [];
+    for (let s = 0; s + 1 < pts.length; s++) {
+      const [a, b] = [pts[s], pts[s + 1]];
+      const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) * 2));
+      for (let t = 0; t <= n; t++) {
+        const i = Math.round(a[0] + ((b[0] - a[0]) * t) / n), j = Math.round(a[1] + ((b[1] - a[1]) * t) / n);
+        if (i >= 0 && j >= 0 && i < w && j < h) list.push(j * w + i);
+      }
+    }
+    if (pts.length === 1) { const [i, j] = pts[0].map(Math.round); if (i >= 0 && j >= 0 && i < w && j < h) list.push(j * w + i); }
+    return list;
+  };
+  for (const e of edits) {
+    const cells = cellsOn(e.pts);
+    if (e.kind === 'drain') { for (const k of cells) out[k] = NaN; continue; }
+    if (e.kind === 'culvert') {
+      const lo = Math.min(...cells.map((k) => out[k]).filter(Number.isFinite));
+      for (const k of cells) out[k] = Math.min(out[k], lo);
+      continue;
+    }
+    for (const k of cells) {
+      if (!Number.isFinite(out[k])) continue;
+      const i = k % w, j = (k - i) / w;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ni = i + di, nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= w || nj >= h) continue;
+        const nk = nj * w + ni;
+        if (!Number.isFinite(z[nk])) continue;
+        out[nk] = e.kind === 'ditch' ? Math.min(out[nk], z[k] - e.depth) : Math.max(out[nk], z[k] + e.depth);
+      }
+    }
+  }
+  return out;
+}
