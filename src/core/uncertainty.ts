@@ -1,5 +1,6 @@
 import { Grid } from './grid';
 import { balancePlane, fitPlane, fixedSlopePlane, Plane } from './plane';
+import { designZones } from './zones';
 
 /** Published vertical accuracy (non-vegetated RMSEz, metres) for USGS lidar quality levels. */
 export const QL_RMSE: Record<string, number> = { 'QL 0': 0.05, 'QL 1': 0.1, 'QL 2': 0.1, 'QL 3': 0.2, Survey: 0.03, Unknown: 0.15 };
@@ -63,6 +64,8 @@ export interface BandOptions {
   correlatedShare?: number; // share of variance that is spatially correlated (default 0.8; lidar DEM error is mostly in patches)
   runs?: number;
   seed?: number;
+  /** Split into zones (multi-plane design); each run refits every zone. */
+  zones?: { zone: Int8Array; n: number } | null;
   fixedSlopes?: { sx: number; sy: number } | null;
 }
 
@@ -83,14 +86,18 @@ export function volumeBand(g: Grid, mask: Uint8Array, ratio: number, opt: BandOp
   const share = opt.correlatedShare ?? 0.8;
   const rand = mulberry32(opt.seed ?? 42);
   const sCorr = opt.rmse * Math.sqrt(share), sWhite = opt.rmse * Math.sqrt(1 - share);
+  const solve = (gr: Grid) => {
+    if (opt.zones && opt.zones.n > 1) return designZones(gr, mask, opt.zones.zone, opt.zones.n, ratio, opt.fixedSlopes ?? null, 32).work;
+    const p: Plane = opt.fixedSlopes ? fixedSlopePlane(gr, mask, opt.fixedSlopes.sx, opt.fixedSlopes.sy) : fitPlane(gr, mask);
+    return balancePlane(gr, mask, p, ratio, 32).work;
+  };
   const cuts: number[] = [], fills: number[] = [];
   const z2 = new Float32Array(g.z.length);
   const g2: Grid = { ...g, z: z2 };
   for (let r = 0; r < runs; r++) {
     const corr = correlatedNoise(g.w, g.h, g.cell, sCorr, corrLen, rand);
     for (let k = 0; k < z2.length; k++) z2[k] = g.z[k] + corr[k] + sWhite * gaussian(rand);
-    const p: Plane = opt.fixedSlopes ? fixedSlopePlane(g2, mask, opt.fixedSlopes.sx, opt.fixedSlopes.sy) : fitPlane(g2, mask);
-    const { work } = balancePlane(g2, mask, p, ratio, 32);
+    const work = solve(g2);
     cuts.push(work.cut);
     fills.push(work.fill);
   }
@@ -98,8 +105,7 @@ export function volumeBand(g: Grid, mask: Uint8Array, ratio: number, opt: BandOp
   fills.sort((a, b) => a - b);
   // Added noise also roughens the surface, which inflates every run's volumes a little.
   // So we keep the spread of the runs but centre it on the estimate from the unperturbed surface.
-  const p0: Plane = opt.fixedSlopes ? fixedSlopePlane(g, mask, opt.fixedSlopes.sx, opt.fixedSlopes.sy) : fitPlane(g, mask);
-  const base = balancePlane(g, mask, p0, ratio, 32).work;
+  const base = solve(g);
   const cutMean = cuts.reduce((s, v) => s + v, 0) / runs;
   const fillMean = fills.reduce((s, v) => s + v, 0) / runs;
   return {

@@ -175,3 +175,104 @@ describe('sample data', () => {
     expect(mx).toBeLessThan(73);
   });
 });
+
+// ---- next stage: multi-plane, machine export, soil, haul ----
+import { zoneIds, designZones, earthworkSurface } from '../src/core/zones';
+import { haulEstimate, haulCost } from '../src/core/haul';
+import { parseSoilGrids, textureClass, suggestedRatio } from '../src/core/soil';
+import { asciiGrid, landXml, laserSheet } from '../src/core/machine';
+
+describe('multi-plane design', () => {
+  it('one zone matches the single balanced plane', () => {
+    const g = makeGrid(40, 30, (x, y) => 5 + 0.003 * x + 0.0005 * y + 0.05 * Math.sin(x / 4) * Math.cos(y / 5));
+    const m = all(g);
+    const single = balancePlane(g, m, fitPlane(g, m), 1.2);
+    const z = designZones(g, m, zoneIds(g, m, 1, 'ns'), 1, 1.2);
+    expect(z.work.cut).toBeCloseTo(single.work.cut, 3);
+    expect(z.maxStep).toBe(0);
+  });
+  it('splits into equal strips and fits each one', () => {
+    // two different slopes north and south of the middle: two planes fit far better than one
+    const g = makeGrid(40, 40, (x, y) => (y > -20 ? 10 + 0.01 * x : 10 - 0.01 * x));
+    const m = all(g);
+    const ids = zoneIds(g, m, 2, 'ns');
+    const counts = [0, 0];
+    ids.forEach((v) => counts[v]++);
+    expect(counts[0]).toBe(800);
+    expect(counts[1]).toBe(800);
+    const two = designZones(g, m, ids, 2, 1);
+    const one = designZones(g, m, zoneIds(g, m, 1, 'ns'), 1, 1);
+    expect(two.work.cut).toBeLessThan(one.work.cut * 0.05);
+    expect(two.planes[0].sx).toBeCloseTo(0.01, 4);
+    expect(two.planes[1].sx).toBeCloseTo(-0.01, 4);
+  });
+  it('balances the whole field to the ratio', () => {
+    const g = makeGrid(50, 50, (x, y) => 3 + 0.002 * x + 0.04 * Math.sin(x / 3 + y / 7));
+    const m = all(g);
+    const d = designZones(g, m, zoneIds(g, m, 3, 'ew'), 3, 1.3);
+    expect(d.work.cut / d.work.fill).toBeCloseTo(1.3, 2);
+    expect(earthworkSurface(g, m, d.surface).cut).toBeCloseTo(d.work.cut, 6);
+  });
+});
+
+describe('haul', () => {
+  it('matches cut to the nearest fill', () => {
+    // west half 10 cm high, east half 10 cm low, flat design at 0; 10 m blocks
+    const g = makeGrid(20, 10, (x) => (x < 10 ? 0.1 : -0.1));
+    const surf = new Float32Array(200).fill(0);
+    const h = haulEstimate(g, all(g), surf, 10);
+    expect(h.cut).toBeCloseTo(10, 4);
+    expect(h.fill).toBeCloseTo(10, 4);
+    expect(h.distance).toBeCloseTo(10, 4);
+    // mixed cut and fill inside one block only travel half a block
+    const g2 = makeGrid(10, 10, (x) => (x < 5 ? 0.1 : -0.1));
+    expect(haulEstimate(g2, all(g2), new Float32Array(100), 10).distance).toBeCloseTo(5, 4);
+    const c = haulCost({ ...h, distance: 300 }, { perM3: 50, per100m: 10, m3PerHour: 5 });
+    expect(c.unit).toBeCloseTo(70, 6);
+    expect(c.total).toBeCloseTo(700, 3);
+    expect(c.hours).toBeCloseTo(2, 6);
+  });
+});
+
+describe('soil', () => {
+  const layer = (name: string, v: number[]) => ({ name, unit_measure: { d_factor: 10 }, depths: ['0-5cm', '5-15cm', '15-30cm'].map((label, n) => ({ label, values: { mean: v[n] } })) });
+  it('parses SoilGrids and weights by depth', () => {
+    const t = parseSoilGrids({ properties: { layers: [layer('clay', [500, 500, 500]), layer('sand', [200, 200, 200]), layer('silt', [300, 300, 300])] } })!;
+    expect(t.clay).toBeCloseTo(50, 6);
+    expect(textureClass(t)).toBe('Clay');
+    expect(suggestedRatio('Clay')).toBe(1.3);
+    expect(parseSoilGrids({})).toBeNull();
+  });
+  it('classifies textures', () => {
+    expect(textureClass({ clay: 3, sand: 92, silt: 5 })).toBe('Sand');
+    expect(textureClass({ clay: 18, sand: 40, silt: 42 })).toBe('Loam');
+    expect(textureClass({ clay: 15, sand: 20, silt: 65 })).toBe('Silt loam');
+    expect(textureClass({ clay: 32, sand: 30, silt: 38 })).toBe('Clay loam');
+    expect(textureClass({ clay: 45, sand: 5, silt: 50 })).toBe('Silty clay');
+  });
+});
+
+describe('machine export', () => {
+  const g = makeGrid(5, 4, (x, y) => 1 + 0.01 * x + 0.02 * y);
+  const surf = Float32Array.from(g.z);
+  surf[0] = NaN;
+  it('writes an ESRI ASCII grid', () => {
+    const t = asciiGrid(g, surf).trim().split('\n');
+    expect(t[0]).toBe('ncols 5');
+    expect(t[3]).toBe('yllcorner -4.000');
+    expect(t.length).toBe(6 + 4);
+    expect(t[6].split(' ')[0]).toBe('-9999');
+  });
+  it('writes a LandXML TIN without the missing corner', () => {
+    const r = landXml(g, surf, 1, 32615);
+    expect(r.points).toBe(19);
+    expect(r.faces).toBe(2 * (4 * 3) - 2);
+    expect(r.xml).toContain('epsgCode="32615"');
+    expect(r.xml).toMatch(/<P id="1">-0\.500 1\.500 /); // northing easting elevation
+  });
+  it('writes a laser sheet per plane', () => {
+    const s = laserSheet([fitPlane(g, all(g))], 32615, 'Test');
+    expect(s).toContain('East-west grade (X):      1.000 %');
+    expect(s).toContain('North-south grade (Y):    2.000 %');
+  });
+});

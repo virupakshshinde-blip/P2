@@ -31,7 +31,11 @@ Node 20+ is fine. No accounts, keys or paid services.
 | Heat map, relief, contours | Colour ramp with hillshade, marching-squares contours at 3 to 50 cm |
 | Drainage | Priority-flood depression filling (Barnes et al. 2014), D8 flow directions on an epsilon-filled surface, flow accumulation, ponding spots ranked by storage |
 | 3D + rain | three.js terrain (existing or graded), simple head-difference rain/runoff model with infiltration and storm length; mass-conserving |
-| Export | PDF report (jsPDF), cut/fill CSV per cell, GeoJSON boundary with volumes |
+| Multi-plane design | Split the field into 2 to 4 equal-area strips (north-south or east-west). Each strip gets its own best-fit (or fixed-slope) plane, then all are shifted together so the whole field meets the cut/fill ratio. The largest step between strips is reported and drawn on the map. The error band refits every strip on every run |
+| Soil | Topsoil clay/sand/silt (0 to 30 cm, thickness weighted) from ISRIC SoilGrids 2.0, which covers the whole world including India, or pick the texture by hand. USDA texture class and a rule-of-thumb cut/fill ratio (1.10 sands to 1.30 clays) |
+| Haul and cost | Field split into 20 m blocks; cut and fill inside a block cancel, the rest is matched block to block, closest first. Gives average haul distance, cost from your rates (₹, $, €, £) and machine hours |
+| Machine export | LandXML 1.2 TIN of the design surface (Trimble, Topcon, Leica, Civil 3D), ESRI ASCII grids of design height and cut/fill, and a laser setup sheet with the two-axis grade and reference height per plane |
+| Export | PDF report (jsPDF), cut/fill CSV per cell, GeoJSON boundary with volumes and planes |
 
 ## Layout
 
@@ -44,7 +48,9 @@ tests/         vitest unit tests
 
 ## Limits (on purpose, small project)
 
-- One plane per field. No multi-plane, soil data, machine-control files or haul costing yet.
+- Multi-plane uses straight equal-area strips and does not join neighbouring planes, so steps between them are possible (useful for terraced fields; check the step figure otherwise).
+- Brand machine formats (for example Trimble .gps or Topcon .tp3) are closed; load the LandXML into the maker's office software to convert.
+- Soil comes from a 250 m global map and the shrink ratios are rules of thumb. Haul rates are examples; enter your own.
 - The rain model is a quick look, not a hydraulic solver.
 - Live 3DEP and imagery need internet and only cover the US. Inside sandboxed embeds (like the hosted demo) network calls and downloads can be blocked; the sample field, survey import and Copy GeoJSON still work.
 - Planning estimates only. Check with a survey before moving dirt.
@@ -53,3 +59,4 @@ tests/         vitest unit tests
 
 Elevation: U.S. Geological Survey 3D Elevation Program (public domain).
 Imagery: USGS The National Map (public domain).
+Soil: ISRIC SoilGrids 2.0 (CC BY 4.0).
