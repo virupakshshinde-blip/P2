@@ -123,6 +123,7 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
   doc.setFontSize(8); doc.setTextColor(91, 100, 102);
   const expl = doc.splitTextToSize(
     `Area in ${U.areaUnit}, volumes in ${U.volUnit}. Grades: + rises to the east or north. Ref. height is the design height at each section's centre (see the laser sheet export for coordinates). ` +
+    (r.sections.length === 0 ? 'Optimised custom surface, not a plane: load the LandXML or DXF design surface into the machine instead of a laser setup. ' : '') +
     (r.sections.length > 1 ? (r.balance === 'section' ? 'Each section balances its own cut and fill. ' : 'Sections were shifted together so the whole field balances. ') + `Largest step between sections: ${U.depth(r.maxStep)}.` : ''),
     W - 2 * M);
   doc.text(expl, M, y);

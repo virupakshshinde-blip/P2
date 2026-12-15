@@ -5,7 +5,7 @@ import type { Grid } from '../core/grid';
 import { coarsen, FlowInput, FlowResult, SOIL_GROUPS } from '../core/flow';
 import type { Units } from '../core/units';
 import { elevColor, cutFillColor } from './render';
-import FlowWorker from './flowWorker?worker&inline';
+import { runFlow } from './runFlow';
 
 interface Props {
   g: Grid;
@@ -19,18 +19,6 @@ interface Props {
 
 type Surface = 'existing' | 'design';
 const CFS = 35.3146667; // ft³/s per m³/s
-
-function runFlow(input: FlowInput, onProgress: (p: number) => void): Promise<FlowResult> {
-  return new Promise((resolve, reject) => {
-    const wk = new FlowWorker();
-    wk.onmessage = (e: MessageEvent<{ progress?: number; result?: FlowResult }>) => {
-      if (e.data.result) { resolve(e.data.result); wk.terminate(); }
-      else if (e.data.progress != null) onProgress(e.data.progress);
-    };
-    wk.onerror = (e) => { reject(new Error(e.message)); wk.terminate(); };
-    wk.postMessage({ id: 1, input });
-  });
-}
 
 export function View3D({ g, mask, design, cutfill, units: U, onBack, start }: Props) {
   const host = useRef<HTMLDivElement>(null);
