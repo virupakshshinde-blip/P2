@@ -1,9 +1,12 @@
 # P2 — field grading planner
 
-A small web app for planning farm field levelling. Draw a field, load lidar elevation, and get a
-best-fit grading plane with cut and fill volumes, an error band from lidar accuracy, ponding spots,
-flow lines and a 3D rain view. Built in React + TypeScript (Vite). Clean-room: only public data and
-published methods.
+A web app for planning farm field levelling and drainage, on a full-screen satellite map. Draw or import a
+field and it loads lidar elevation by itself (USGS 3DEP in the US, NRCan HRDEM in Canada, a 30 m model
+elsewhere). It designs best-fit grading planes per section with cut and fill balanced, an error band from
+lidar accuracy, and a stake-by-stake cut sheet PDF. It also covers ponding and flow lines, a shallow-water
+rain model in 3D with before/after, rice levees, profiles, pond and tile drainage design, soil, haul cost
+and machine-control export. Built in React + TypeScript (Vite). Clean-room: only public data and published
+methods.
 
 ## Try it
 
