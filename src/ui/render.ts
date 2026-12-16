@@ -102,7 +102,6 @@ export function renderImage(r: RenderInput): ImageData {
   const img = new ImageData(g.w, g.h);
   const d = img.data;
   for (let k = 0; k < g.w * g.h; k++) {
-    const s = 0.55 + 0.45 * shade[k];
     let c: RGB;
     const inside = !r.mask || r.mask[k];
     if (Number.isNaN(g.z[k])) { d[k * 4 + 3] = 0; continue; }

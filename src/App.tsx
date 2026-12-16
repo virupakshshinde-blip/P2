@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Grid, Pt, decodeSample, pointInPolygon, polygonMask, polygonArea, sample, stats } from './core/grid';
-import { slopeSummary, compassName } from './core/plane';
+import { slopeSummary } from './core/plane';
 import { contours, contourLevels, Segment } from './core/contours';
 import { analyseDrainage, watersheds, applyEdits, EditKind, DI, DJ, fieldOutlets } from './core/drainage';
-import { volumeBand, Band, QL_RMSE } from './core/uncertainty';
-import { readDemFile } from './core/demFile';
+import { Band, QL_RMSE } from './core/uncertainty';
+import { readDemFile, MAX_DEM_BYTES } from './core/demFile';
 import { parseSurveyCsv, idwGrid, compareToGrid, templateFor, convexHull } from './core/survey';
 import { ageWarning, LidarInfo } from './core/lidarDate';
 import { loadElevation, SOURCE_LABEL, inConus, inUsOther } from './core/sources';
@@ -53,6 +53,9 @@ interface Dataset {
 }
 
 let dsCounter = 0;
+/** Survey uploads above these sizes get a message instead of freezing the tab. */
+const MAX_SURVEY_BYTES = 100 * 1024 * 1024;
+const MAX_SURVEY_POINTS = 2_000_000;
 function sampleDataset(): { ds: Dataset; boundary: Pt[] } {
   return {
     ds: { name: SAMPLE_DEM.name, g: decodeSample(SAMPLE_DEM), epsg: SAMPLE_DEM.epsg, zone: SAMPLE_DEM.utmZone, source: 'sample', lidar: SAMPLE_DEM.lidar, key: `sample-${dsCounter++}` },
@@ -579,13 +582,6 @@ export default function App() {
     } catch (e) { setMsg(`Search failed (${(e as Error).message}). Type lat, lon instead.`); }
   }
 
-  function onGps() {
-    if (!navigator.geolocation) { setMsg('This browser has no location service.'); return; }
-    navigator.geolocation.getCurrentPosition(
-      (p) => setGoto({ lat: p.coords.latitude, lon: p.coords.longitude, z: 17, key: Date.now() }),
-      (e) => setMsg(`Location not available (${e.message}).`), { enableHighAccuracy: true, timeout: 10000 });
-  }
-
   function currentProject(name: string): SavedProject {
     return {
       name, savedAt: new Date().toISOString(), source: ds.source === 'sample' ? 'sample' : 'live',
@@ -607,6 +603,7 @@ export default function App() {
 
   async function onDemFile(f: File) {
     try {
+      if (f.size > MAX_DEM_BYTES) { setMsg(`Could not read that file: it is over ${MAX_DEM_BYTES / 1073741824} GB; clip it to the field first.`); return; }
       setMsg(`Reading ${f.name}…`);
       const r = await readDemFile(await f.arrayBuffer());
       const xy: Pt[] = [];
@@ -629,9 +626,15 @@ export default function App() {
   }
 
   async function onSurveyFile(f: File, useAsSurface: boolean) {
+    try { await readSurveyFile(f, useAsSurface); } catch (e) { setMsg(`Could not read ${f.name} (${(e as Error).message}).`); }
+  }
+
+  async function readSurveyFile(f: File, useAsSurface: boolean) {
+    if (f.size > MAX_SURVEY_BYTES) { setMsg(`That file is ${(f.size / 1048576).toFixed(0)} MB; survey files over ${MAX_SURVEY_BYTES / 1048576} MB are not read.`); return; }
     const text = await f.text();
     const parsed = parseSurveyCsv(text, surveyFt ? 0.3048 : 1);
     if (parsed.points.length < 3) { setMsg('No x,y,z rows found in that file.'); return; }
+    if (parsed.points.length > MAX_SURVEY_POINTS) { setMsg(`That file has ${fmt(parsed.points.length)} points; P2 reads up to ${fmt(MAX_SURVEY_POINTS)}. Thin it first.`); return; }
     let zone = ds.zone;
     let pts = parsed.points;
     if (parsed.geographic) {
@@ -852,7 +855,7 @@ export default function App() {
                   <div className="lbl">Go to</div>
                   <div className="goto">
                     <div className="goto-in">
-                      <input aria-label="Go to" placeholder="Town, county, address, or lat, long" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && onSearch()} />
+                      <input aria-label="Go to" maxLength={200} placeholder="Town, county, address, or lat, long" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && onSearch()} />
                       {query && <button className="icon x" aria-label="Clear" onClick={() => { setQuery(''); setSugg([]); }}>×</button>}
                     </div>
                     <button onClick={onSearch}>Go</button>
@@ -1112,7 +1115,7 @@ export default function App() {
           {P('projects', 'Projects', (
             <div className="stack-v">
               <div className="row">
-                <input aria-label="Project name" placeholder="Project name" value={projectName} onChange={(e) => setProjectName(e.target.value)} />
+                <input aria-label="Project name" maxLength={100} placeholder="Project name" value={projectName} onChange={(e) => setProjectName(e.target.value)} />
                 <button className="primary" disabled={!closed || !projectName.trim()} onClick={() => { try { setProjects(saveProject(currentProject(projectName.trim()))); setMsg(`Saved ${projectName.trim()} in this browser.`); } catch { setMsg('This browser blocked saving.'); } }}>Save</button>
               </div>
               {projects.length ? (

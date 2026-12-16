@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import type { Grid, Pt } from '../core/grid';
+import type { Pt } from '../core/grid';
 import type { Segment } from '../core/contours';
 import type { Drainage, Pond } from '../core/drainage';
 import { DI, DJ } from '../core/drainage';
@@ -647,16 +647,34 @@ export async function geocode(q: string): Promise<Place | null> {
 }
 
 export interface Place { name: string; lat: number; lon: number; zoom: number; bbox?: [number, number, number, number] }
+
+/** OpenStreetMap's Nominatim allows at most one request a second per app: queue calls so P2 never sends them faster. */
+const NOMINATIM_GAP_MS = 1100;
+let nominatimNext = 0;
+async function nominatimSlot(): Promise<void> {
+  const now = Date.now(), at = Math.max(now, nominatimNext);
+  nominatimNext = at + NOMINATIM_GAP_MS;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
 /** Place suggestions for the Go to box (OpenStreetMap Nominatim). */
 export async function suggest(q: string): Promise<Place[]> {
+  q = q.trim().slice(0, 200);
+  if (!q) return [];
+  await nominatimSlot();
   const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`);
   if (!r.ok) throw new Error(`search HTTP ${r.status}`);
-  const j = (await r.json()) as { lat: string; lon: string; display_name: string; class: string; type: string; boundingbox?: string[] }[];
-  return j.map((p) => {
-    const bb = p.boundingbox?.map(Number);
-    return {
-      name: p.display_name, lat: +p.lat, lon: +p.lon, zoom: p.type === 'country' ? 5 : p.type === 'state' ? 7 : p.class === 'place' || p.type === 'administrative' ? 12 : 15,
+  const j: unknown = await r.json();
+  if (!Array.isArray(j)) return [];
+  // the reply is outside data: keep only well-formed places, as plain text and finite numbers
+  return (j as { lat?: unknown; lon?: unknown; display_name?: unknown; class?: unknown; type?: unknown; boundingbox?: unknown }[]).flatMap((p) => {
+    const lat = Number(p?.lat), lon = Number(p?.lon);
+    if (!(Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return [];
+    const bb = Array.isArray(p.boundingbox) ? p.boundingbox.map(Number) : undefined;
+    return [{
+      name: String(p.display_name ?? `${lat}, ${lon}`).slice(0, 300), lat, lon,
+      zoom: p.type === 'country' ? 5 : p.type === 'state' ? 7 : p.class === 'place' || p.type === 'administrative' ? 12 : 15,
       bbox: bb && bb.length === 4 && bb.every(Number.isFinite) ? (bb as [number, number, number, number]) : undefined,
-    };
+    }];
   });
 }
