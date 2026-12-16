@@ -46,7 +46,7 @@ export function dataQuality(q: QualityInput): Quality {
   } else if (q.source === 'hrdem') {
     items.push({ label: 'Flown', value: 'varies by project (not read here)', level: 'warn', note: 'Check the CanElevation index for the flight year.' });
   } else if (q.source === 'upload') {
-    items.push({ label: 'Accuracy class', value: 'depends on the file', level: 'ok', note: 'A drone DEM with ground control is usually about ±5 cm; a satellite DEM is metres.' });
+    items.push({ label: 'Accuracy class', value: q.cell >= 10 ? `satellite DEM · about ±${q.fmtDepth(q.rmse)}` : `about ±${q.fmtDepth(q.rmse)} (set from the cell size)`, level: q.cell >= 10 ? 'bad' : 'ok', note: 'A drone DEM with ground control is usually about ±5 cm; a satellite DEM is metres.' });
   } else if (q.source === 'survey') {
     items.push({ label: 'Accuracy class', value: `survey · ±${q.fmtDepth(q.rmse)}`, level: 'ok' });
   }

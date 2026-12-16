@@ -618,8 +618,11 @@ export default function App() {
       setDs({ name: f.name.replace(/\.[^.]+$/, ''), g: r.g, epsg: r.epsg, zone: r.zone, source: 'upload', lidar: null, key: `upload-${dsCounter++}` });
       setBoundary(convexHull(xy));
       setSectionLines([]);
-      setRmse(0.05);
-      setMsg(`Loaded your elevation file: ${r.note}. The field outline is the file's edge; draw a new one inside it if you like.`);
+      // a 30 m satellite DEM (CartoDEM, Copernicus, SRTM) is good to metres, a drone DEM to centimetres
+      const sat = r.g.cell >= 10;
+      setRmse(sat ? 2 : r.g.cell > 2 ? 0.3 : 0.05);
+      setIntervalM(sat ? 0.3048 : r.g.cell > 2 ? 0.1524 : 0.06096); // lines closer than the data's error are noise
+      setMsg(`Loaded your elevation file: ${r.note}.${sat ? ' Cells this coarse mean a satellite DEM, good to about ±2 m: fine for a first look, not for pricing dirt.' : ''} The field outline is the file's edge; draw a new one inside it if you like.`);
     } catch (e) {
       setMsg(`Could not read that file: ${(e as Error).message}`);
     }
