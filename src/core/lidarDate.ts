@@ -31,9 +31,12 @@ export async function fetchLidarInfo(lon: number, lat: number): Promise<LidarInf
     geometry: `${lon},${lat}`, geometryType: 'esriGeometryPoint', sr: '4326', layers: 'all', tolerance: '1',
     mapExtent: `${lon - d},${lat - d},${lon + d},${lat + d}`, imageDisplay: '400,400,96', returnGeometry: 'false', f: 'json',
   });
-  const r = await fetch(`${INDEX_URL}?${q}`);
-  if (!r.ok) throw new Error(`Elevation index HTTP ${r.status}`);
-  return parseIndex(await r.json());
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15_000);
+  try {
+    const r = await fetch(`${INDEX_URL}?${q}`, { signal: ctl.signal });
+    if (!r.ok) throw new Error(`Elevation index HTTP ${r.status}`);
+    return parseIndex(await r.json());
+  } finally { clearTimeout(t); }
 }
 
 export interface AgeWarning {

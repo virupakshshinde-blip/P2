@@ -1,6 +1,6 @@
 import type { Grid } from '../core/grid';
 
-export type Layer = 'elevation' | 'elevshade' | 'slope' | 'cutfill' | 'ponding' | 'hillshade' | 'watershed';
+export type Layer = 'elevation' | 'elevshade' | 'slope' | 'cutfill' | 'ponding' | 'hillshade' | 'watershed' | 'wet';
 /** The Rendering choices in the left panel. Contour modes draw flat colour plus USGS-style contour lines. */
 export type Rendering = 'relief' | 'elevshade' | 'elevflat' | 'slope' | 'contour2' | 'contour5';
 export const RENDERINGS: [Rendering, string][] = [
@@ -92,6 +92,9 @@ export interface RenderInput {
   depth: Float32Array | null;
   slope?: Float32Array;
   basins?: Int32Array | null;
+  /** 'wet': hours until each cell dries after a big rain, and the hour shown. */
+  dryT?: Float32Array | null;
+  wetHour?: number;
 }
 
 export function renderImage(r: RenderInput): ImageData {
@@ -121,17 +124,23 @@ export function renderImage(r: RenderInput): ImageData {
     } else if (layer === 'cutfill' && r.cutfill && !Number.isNaN(r.cutfill[k])) {
       c = cutFillColor(r.cutfill[k], r.cfRange).map((v) => v * (0.8 + 0.2 * shade[k])) as RGB;
     } else if (layer === 'ponding' && r.depth) {
-      const v = 90 + 150 * shade[k];
-      c = [v, v * 0.98, v * 0.94];
+      // elevation colours, with standing water in pale cyan on top (deeper is more solid)
+      c = pixel('elevflat', g.z[k], shade[k], 0, r.zmin, r.zmax);
       const dep = r.depth[k];
-      if (dep > 0.005) {
-        const t = Math.min(1, dep / 0.25);
-        c = [c[0] * (1 - t) + 20 * t, c[1] * (1 - t) + 90 * t, c[2] * (1 - t) + 200 * t];
-        c = [c[0] * 0.6 + 20 * 0.4, c[1] * 0.6 + 110 * 0.4, c[2] * 0.6 + 220 * 0.4];
+      if (dep > 0.03 && inside) {
+        const a = 0.6 + 0.35 * Math.min(1, dep / 0.3);
+        c = [c[0] * (1 - a) + 125 * a, c[1] * (1 - a) + 222 * a, c[2] * (1 - a) + 255 * a];
       }
     } else {
       const v = 70 + 170 * shade[k];
       c = [v, v, v];
+    }
+    if (layer === 'wet' && r.dryT) {
+      // still-wet ground in blue, fading out as it dries; dry ground lets the imagery through
+      const t = r.dryT[k], hr = r.wetHour ?? 0;
+      const a = Number.isNaN(t) || !inside ? 0 : Math.max(0, Math.min(1, (t - hr) / Math.max(1, 0.25 * t)));
+      d[k * 4] = 52 + 30 * shade[k]; d[k * 4 + 1] = 116 + 40 * shade[k]; d[k * 4 + 2] = 232; d[k * 4 + 3] = Math.round(225 * a);
+      continue;
     }
     if (!inside && layer !== 'hillshade') c = c.map((v) => v * 0.55 + 40) as RGB;
     d[k * 4] = c[0]; d[k * 4 + 1] = c[1]; d[k * 4 + 2] = c[2]; d[k * 4 + 3] = 255;

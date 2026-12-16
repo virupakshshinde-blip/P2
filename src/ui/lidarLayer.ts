@@ -74,6 +74,29 @@ async function loadTile(x: number, y: number, z: number): Promise<{ t: TileData 
   return ok ? { t: cache.get(key) ?? null, failed: false } : { t: null, failed: true };
 }
 
+/**
+ * Make sure lidar is loaded under a line (lat/lon points), even with the lidar layer off: the finest zoom
+ * (16 at most) at which the line touches no more than `maxTiles` map tiles. Resolves when they are in.
+ */
+export async function loadLidarAlong(pts: [number, number][], maxTiles = 32): Promise<void> {
+  if (pts.length < 2) return;
+  const merc = pts.map(([lat, lon]) => [(lon * Math.PI * R) / 180, R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))]);
+  for (let z = 16; z >= 8; z--) {
+    const size = (2 * HALF) / 2 ** z, keys = new Map<string, [number, number]>();
+    for (let s = 1; s < merc.length; s++) {
+      const [ax, ay] = merc[s - 1], [bx, by] = merc[s];
+      const n = Math.max(1, Math.ceil((Math.hypot(bx - ax, by - ay) / size) * 4));
+      for (let k = 0; k <= n; k++) {
+        const x = Math.floor((ax + ((bx - ax) * k) / n + HALF) / size), y = Math.floor((HALF - (ay + ((by - ay) * k) / n)) / size);
+        keys.set(`${x}/${y}`, [x, y]);
+      }
+    }
+    if (keys.size > maxTiles && z > 8) continue;
+    await Promise.all([...keys.values()].map(([x, y]) => loadTile(x, y, z)));
+    return;
+  }
+}
+
 /** Height (m) under a lat/lon from whatever lidar tiles are loaded, best zoom first. NaN if none. */
 export function lidarAt(lat: number, lon: number, maxZ = 16): number {
   const mx = (lon * Math.PI * R) / 180, my = R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
