@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Grid, Pt, decodeSample, polygonMask, polygonArea, sample, stats } from './core/grid';
+import { Grid, Pt, decodeSample, pointInPolygon, polygonMask, polygonArea, sample, stats } from './core/grid';
 import { slopeSummary, compassName } from './core/plane';
 import { contours, contourLevels, Segment } from './core/contours';
 import { analyseDrainage, watersheds, applyEdits, EditKind, DI, DJ, fieldOutlets } from './core/drainage';
 import { volumeBand, Band, QL_RMSE } from './core/uncertainty';
+import { readDemFile } from './core/demFile';
 import { parseSurveyCsv, idwGrid, compareToGrid, templateFor, convexHull } from './core/survey';
 import { ageWarning, LidarInfo } from './core/lidarDate';
 import { loadElevation, SOURCE_LABEL, inConus, inUsOther } from './core/sources';
@@ -46,7 +47,7 @@ interface Dataset {
   g: Grid;
   epsg: number;
   zone: number;
-  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey';
+  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey' | 'upload';
   lidar: LidarInfo | null;
   key: string;
 }
@@ -193,6 +194,19 @@ export default function App() {
   const [detail, setDetail] = useState<'coarse' | 'normal' | 'fine'>('normal');
   const [watershedOn, setWatershedOn] = useState(false);
   const [flowOn, setFlowOn] = useState(false);
+  const [stakeOn, setStakeOn] = useState(false);
+  const [gps, setGps] = useState<{ lat: number; lon: number; acc: number } | null>(null);
+  const [gpsErr, setGpsErr] = useState('');
+  useEffect(() => {
+    if (!stakeOn) { setGps(null); setGpsErr(''); return; }
+    if (!navigator.geolocation) { setGpsErr('This browser has no GPS access.'); return; }
+    try { (navigator as Navigator & { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); } catch { /* optional */ }
+    const id = navigator.geolocation.watchPosition(
+      (p) => { setGpsErr(''); setGps({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }); },
+      (e) => setGpsErr(e.code === 1 ? 'Location is blocked. Allow location for this site in your browser settings.' : 'Waiting for a GPS fix…'),
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+    return () => navigator.geolocation.clearWatch(id);
+  }, [stakeOn]);
   const [leveeStyle, setLeveeStyle] = useState<'curved' | 'straight'>('curved');
   const [leveeMore, setLeveeMore] = useState(false);
   const [pondMore, setPondMore] = useState(false);
@@ -407,13 +421,13 @@ export default function App() {
     return () => { clearTimeout(t); wk?.terminate(); setBandBusy(false); };
   }, [g, mask, zoneInfo, ratio, rmse, corrLen, slopeMode, fixE, fixN, optOpts]);
 
-  const warn = ds.source === 'survey' ? null
+  const warn = ds.source === 'survey' || ds.source === 'upload' ? null
     : ds.source === 'global' ? { years: NaN, level: 'very-old' as const, message: 'Worldwide terrain, not lidar (mostly 30 m, heights good to a few metres). Fine for a first look; do not price earthwork from it. Import a survey.' }
     : ds.source === 'hrdem' ? { years: NaN, level: 'old' as const, message: 'NRCan HRDEM 1 m lidar. Flight dates vary by project and are not read here; check the CanElevation index before trusting volumes.' }
     : ageWarning(ds.lidar);
   const centre: Pt | null = closed ? [boundary.reduce((s, p) => s + p[0], 0) / boundary.length, boundary.reduce((s, p) => s + p[1], 0) / boundary.length] : null;
   const centreLL = centre ? toLonLat(centre) : null;
-  const lidarText = ds.source === 'survey' ? 'Survey points (no lidar)' : ds.lidar ? `${ds.lidar.project}, ${ds.lidar.quality}${ds.lidar.collectEnd ? `, flown ${ds.lidar.collectStart} to ${ds.lidar.collectEnd}` : ''}` : 'Unknown';
+  const lidarText = ds.source === 'survey' ? 'Survey points (no lidar)' : ds.source === 'upload' ? 'Your own elevation file' : ds.lidar ? `${ds.lidar.project}, ${ds.lidar.quality}${ds.lidar.collectEnd ? `, flown ${ds.lidar.collectStart} to ${ds.lidar.collectEnd}` : ''}` : 'Unknown';
   const money = (v: number) => `${currency}${fmt(v)}`;
   const haulText = haul && cost ? `${U.vol(haul.cut)} ${U.volUnit} moved an average ${U.dist(haul.distance)}; about ${money(cost.total)} at ${currency}${(cost.unit * (U.sys === 'us' ? 0.764554858 : 1)).toFixed(2)}/${U.volUnit}${Number.isFinite(cost.hours) ? `, ${fmt(cost.hours)} machine hours` : ''}` : '';
   const soilText = soilName ? `${soilName}${soil && !soilClass ? ` (SoilGrids 0-30 cm: clay ${soil.clay.toFixed(0)}%, sand ${soil.sand.toFixed(0)}%, silt ${soil.silt.toFixed(0)}%)` : ''}; suggested ratio ${suggestedRatio(soilName).toFixed(2)}` : '';
@@ -498,7 +512,7 @@ export default function App() {
   // a closed outline that the loaded elevation does not cover gets its own download, however it was closed
   // (Done, double-click, switching tools, moving a corner, an imported file), once per shape
   const bKey = closed ? ringKey(boundary) : '';
-  const needLoad = closed && ds.source !== 'survey' && coverage < 0.9;
+  const needLoad = closed && ds.source !== 'survey' && ds.source !== 'upload' && coverage < 0.9;
   useEffect(() => {
     if (!needLoad || busy || loadingRef.current || tried.current.has(bKey)) return;
     loadLive(pendingName.current || undefined).then(() => { pendingName.current = ''; });
@@ -588,6 +602,26 @@ export default function App() {
       const z = utmZoneFor(pr.boundary[0][0]);
       setSectionLines(pr.sections.map((l) => l.map(([x, y]) => mm(lonLatToUtm(x, y, z)))));
       setMsg(`Opened ${pr.name}.`);
+    }
+  }
+
+  async function onDemFile(f: File) {
+    try {
+      setMsg(`Reading ${f.name}…`);
+      const r = await readDemFile(await f.arrayBuffer());
+      const xy: Pt[] = [];
+      const st = Math.max(1, Math.floor(Math.sqrt((r.g.w * r.g.h) / 40000)));
+      for (let j = 0; j < r.g.h; j += st) for (let i = 0; i < r.g.w; i += st)
+        if (!Number.isNaN(r.g.z[j * r.g.w + i])) xy.push([r.g.x0 + (i + 0.5) * r.g.cell, r.g.yTop - (j + 0.5) * r.g.cell]);
+      if (xy.length < 10) { setMsg('That file has no usable heights.'); return; }
+      tried.current.clear();
+      setDs({ name: f.name.replace(/\.[^.]+$/, ''), g: r.g, epsg: r.epsg, zone: r.zone, source: 'upload', lidar: null, key: `upload-${dsCounter++}` });
+      setBoundary(convexHull(xy));
+      setSectionLines([]);
+      setRmse(0.05);
+      setMsg(`Loaded your elevation file: ${r.note}. The field outline is the file's edge; draw a new one inside it if you like.`);
+    } catch (e) {
+      setMsg(`Could not read that file: ${(e as Error).message}`);
     }
   }
 
@@ -774,7 +808,7 @@ export default function App() {
   const flownText = ds.lidar?.collectEnd ? `${new Date(ds.lidar.collectStart + 'T00:00:00').toLocaleString('en-US', { month: 'short', year: 'numeric' })} – ${new Date(ds.lidar.collectEnd + 'T00:00:00').toLocaleString('en-US', { month: 'short', year: 'numeric' })}` : '';
 
   return (
-    <div className={`app csx ${collapsed ? 'collapsed' : ''} ${tab === 'map' && (mode === 'profile' || profileLine.length > 0) ? 'with-prof' : ''}`}>
+    <div className={`app csx ${stakeOn ? 'staking' : ''} ${collapsed ? 'collapsed' : ''} ${tab === 'map' && (mode === 'profile' || profileLine.length > 0) ? 'with-prof' : ''}`}>
       {tab === 'map' && (
         <div className="stage">
           <MapView
@@ -785,6 +819,7 @@ export default function App() {
             levees={fieldTab === 'levees' ? levees : []} pondLine={fieldTab === 'pond' ? pondLine : []} pondRing={pondType === 'ring'} pondWater={fieldTab === 'pond' ? pondWater : null} onPondLine={(l) => { setPondLine(l); setMode('none'); }}
             tileMain={[]} tileRuns={tile?.runs ?? []} tileOutlets={tile ? tile.outlets?.map((o) => o.pt) ?? [tile.outlet] : []} onTileMain={() => setMode('none')}
             tileArrows={tile?.arrows ?? []} tileNoTile={fieldTab === 'tile' && tilePattern === 'custom' ? tileEdits.noTile ?? [] : []}
+            gps={gps}
             dryT={fieldTab === 'tile' && drying ? (rainTile ? drying.t : noTileDry) : null} wetHour={rainHour}
             tileEditing={fieldTab === 'tile' && tileEditing} onTileTool={setMode} tileUndoable={tileHist.length > 0}
             onTileUndo={() => { setTileEdits(tileHist[tileHist.length - 1] ?? {}); setTileHist((h) => h.slice(0, -1)); }}
@@ -855,6 +890,7 @@ export default function App() {
                   <button className={mode === 'profile' ? 'on-out' : ''} onClick={() => { addingProfile.current = false; setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); }}><span className="ti">⟋</span> Draw elevation profile</button>
                   <button className={mode === 'boundary' ? 'on-out' : ''} onClick={() => { setBoundary([]); setSectionLines([]); setMode('boundary'); setMsg(''); }}><span className="ti">⬚</span> Draw field area</button>
                   <label className="tool-file"><span className="ti">⇪</span> Import boundary<input type="file" accept=".kml,.geojson,.json,.zip" onChange={(e) => e.target.files?.[0] && onBoundaryFile(e.target.files[0])} /></label>
+                  <label className="tool-file" title="GeoTIFF DEM from a drone, survey or Bhuvan CartoDEM (WGS84 lat/lon or UTM)"><span className="ti">▦</span> Load elevation file<input type="file" accept=".tif,.tiff" aria-label="Load elevation file" onChange={(e) => e.target.files?.[0] && onDemFile(e.target.files[0])} /></label>
                   {!closed && mode !== 'boundary' && <button onClick={() => { const s = sampleDataset(); setDs(s.ds); setBoundary(s.boundary); setSectionLines([]); setMode('none'); }}><span className="ti">◫</span> Load sample field</button>}
                 </div>
               ))}
@@ -912,6 +948,7 @@ export default function App() {
 
                       {fieldTab === 'cutfill' && (
                         <div className="tabbody">
+                          <button className={stakeOn ? 'primary wide' : 'wide'} onClick={() => { if (!stakeOn && window.innerWidth < 820) setCollapsed(true); setStakeOn(!stakeOn); }}>{stakeOn ? '■ Stop stake-out' : '📍 Stake out with GPS'}</button>
                           <div className="seg2 wide" role="radiogroup" aria-label="Design type">
                             <button className={designKind === 'plane' ? 'on' : ''} onClick={() => setDesignKind('plane')}>Plane</button>
                             <button className={designKind === 'optimised' ? 'on' : ''} onClick={() => setDesignKind('optimised')}>Optimised</button>
@@ -1034,6 +1071,8 @@ export default function App() {
               <label><input type="checkbox" checked={surveyFt} onChange={(e) => setSurveyFt(e.target.checked)} /> Values are in US feet</label>
               <label className="file">Compare with lidar <input type="file" accept=".csv,.txt" onChange={(e) => e.target.files?.[0] && onSurveyFile(e.target.files[0], false)} /></label>
               <label className="file">Use as the surface <input type="file" accept=".csv,.txt" onChange={(e) => e.target.files?.[0] && onSurveyFile(e.target.files[0], true)} /></label>
+              <p className="muted small"><b>Your own elevation file.</b> A GeoTIFF DEM from a drone, survey or Bhuvan CartoDEM, in WGS84 lat/lon or WGS84 UTM.</p>
+              <label className="file">Load elevation file (GeoTIFF) <input type="file" accept=".tif,.tiff" onChange={(e) => e.target.files?.[0] && onDemFile(e.target.files[0])} /></label>
               <button onClick={() => {
                 const s = sampleDataset(); let seed = 7; const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.06;
                 const rows = ['id,easting,northing,elevation'];
@@ -1260,6 +1299,30 @@ export default function App() {
               <b className="mono">{Math.round(fieldOp * 100)}%</b>
             </div>
           )}
+          {stakeOn && (() => {
+            let body: React.ReactNode;
+            if (!gps) body = <div className="so-msg">{gpsErr || 'Waiting for a GPS fix…'}</div>;
+            else {
+              const [x, y] = lonLatToUtm(gps.lon, gps.lat, ds.zone);
+              const ground = sample(g, x, y);
+              const des = design ? sample({ ...g, z: design.surface }, x, y) : NaN;
+              const inField = closed && pointInPolygon(x, y, boundary);
+              const d = ground - des;
+              body = !inField || Number.isNaN(ground)
+                ? <div className="so-msg">You are outside the field{centre ? ` · ${U.dist(Math.hypot(x - centre[0], y - centre[1]))} from its centre` : ''}</div>
+                : <>
+                    {Number.isNaN(des) ? <div className="so-big">{U.elev(ground)}</div>
+                      : <div className={`so-big ${d >= 0 ? 'cut' : 'fill'}`}>{d >= 0 ? 'CUT' : 'FILL'} {U.depth(Math.abs(d))}</div>}
+                    <div className="so-row"><span>Ground <b>{U.elev(ground)}</b></span>{!Number.isNaN(des) && <span>Design <b>{U.elev(des)}</b></span>}</div>
+                  </>;
+            }
+            return (
+              <div className="stakeout" role="status" aria-live="polite">
+                {body}
+                <div className="so-foot">{gps ? `GPS ±${U.dist(gps.acc)}${gps.acc > 5 ? ' · phone GPS: use for finding spots, not for setting grade' : ''}` : ''}<button className="link" onClick={() => setStakeOn(false)}>Stop</button></div>
+              </div>
+            );
+          })()}
           <div className="br-stack">
             <div className="unit-tog"><button className={unitSys === 'us' ? 'on' : ''} onClick={() => setUnitSys('us')}>Imperial</button><button className={unitSys === 'metric' ? 'on' : ''} onClick={() => setUnitSys('metric')}>Metric</button></div>
             {fieldOk && !busy && flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
