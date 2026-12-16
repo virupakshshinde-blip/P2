@@ -15,7 +15,7 @@ async function imageryFor(lon0: number, lat0: number, lon1: number, lat1: number
   const px = (lon: number, z: number) => ((lon + 180) / 360) * 256 * 2 ** z;
   const py = (lat: number, z: number) => { const s = Math.sin((lat * Math.PI) / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256 * 2 ** z; };
   let z = 18;
-  while (z > 10 && (Math.floor(px(lon1, z) / 256) - Math.floor(px(lon0, z) / 256) > 5 || Math.floor(py(lat0, z) / 256) - Math.floor(py(lat1, z) / 256) > 5)) z--;
+  while (z > 10 && (Math.floor(px(lon1, z) / 256) - Math.floor(px(lon0, z) / 256) > 15 || Math.floor(py(lat0, z) / 256) - Math.floor(py(lat1, z) / 256) > 15)) z--;
   const tx0 = Math.floor(px(lon0, z) / 256), tx1 = Math.floor(px(lon1, z) / 256), ty0 = Math.floor(py(lat1, z) / 256), ty1 = Math.floor(py(lat0, z) / 256);
   const cv = document.createElement('canvas');
   cv.width = (tx1 - tx0 + 1) * 256; cv.height = (ty1 - ty0 + 1) * 256;
