@@ -10,7 +10,7 @@ methods.
 
 ## Try it
 
-Live site: https://virupakshshinde-blip.github.io/P2/ (deployed from `main` by GitHub Actions on every push).
+Live site: https://virupakshshinde-blip.github.io/TerraGrade/ (deployed from `main` by GitHub Actions on every push).
 
 ## Run it
 
