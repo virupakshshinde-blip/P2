@@ -1,11 +1,59 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { viteSingleFile } from 'vite-plugin-singlefile';
 
-// `--mode single` builds one self-contained HTML file (used for the hosted demo).
+/**
+ * Content Security Policy for the published site. GitHub Pages can't send security headers, so the policy goes in a
+ * <meta> tag. It lets the page load code only from its own files and talk only to the map, elevation, soil and search
+ * services P2 uses. Add a host here when the app starts using a new one, or that feature will be blocked.
+ *  - 'wasm-unsafe-eval': GeoTIFF decoders (LERC, Zstandard) run WebAssembly; this does not allow JavaScript eval.
+ *  - style 'unsafe-inline': Leaflet map markers carry inline style attributes.
+ *  - worker blob:: the flow and error-band workers are bundled inline and started from blob URLs.
+ */
+const MAP_TILES = ['https://server.arcgisonline.com', 'https://basemap.nationalmap.gov', 'https://tigerweb.geo.census.gov'];
+const DATA_APIS = [
+  'https://elevation.nationalmap.gov', // USGS 3DEP lidar
+  'https://index.nationalmap.gov', // lidar dates
+  'https://canelevation-dem.s3.ca-central-1.amazonaws.com', // NRCan HRDEM
+  'https://s3.amazonaws.com', // AWS terrain tiles
+  'https://rest.isric.org', // SoilGrids
+  'https://nominatim.openstreetmap.org', // place search
+];
+export const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  `img-src 'self' data: blob: ${[...MAP_TILES, 'https://s3.amazonaws.com'].join(' ')}`,
+  `connect-src 'self' data: blob: ${[...DATA_APIS, ...MAP_TILES].join(' ')}`,
+  "worker-src 'self' blob:",
+  "font-src 'self' data:",
+  "media-src 'self' blob:",
+  "object-src 'none'",
+  "frame-src 'none'",
+  "base-uri 'self'",
+  "form-action 'none'",
+].join('; ');
+
+/** Adds the CSP and referrer policy to the built index.html (not to the dev server, whose hot reload needs inline scripts). */
+function securityMeta(): Plugin {
+  return {
+    name: 'p2-security-meta',
+    apply: 'build',
+    // right after <meta charset>, so the charset stays first and the policy covers every script and style tag below it
+    transformIndexHtml(html) {
+      const meta = `<meta http-equiv="Content-Security-Policy" content="${CSP}" />\n<meta name="referrer" content="strict-origin-when-cross-origin" />`;
+      const out = html.replace(/(<meta charset="UTF-8" \/>)/i, `$1\n${meta}`);
+      if (out === html) throw new Error('p2-security-meta: <meta charset="UTF-8" /> not found in index.html');
+      return out;
+    },
+  };
+}
+
+// `--mode single` builds one self-contained HTML file (used for the hosted demo). Everything is inlined there, so it
+// gets no CSP; the hosting page sets its own.
 export default defineConfig(({ mode }) => ({
   base: './',
-  plugins: mode === 'single' ? [react(), viteSingleFile()] : [react()],
-  build: { outDir: mode === 'single' ? 'dist-single' : 'dist', chunkSizeWarningLimit: 4000 },
+  plugins: mode === 'single' ? [react(), viteSingleFile()] : [react(), securityMeta()],
+  build: { outDir: mode === 'single' ? 'dist-single' : 'dist', chunkSizeWarningLimit: 4000, sourcemap: false },
   test: { environment: 'node' },
 }));
