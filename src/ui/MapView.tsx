@@ -648,7 +648,7 @@ export async function geocode(q: string): Promise<Place | null> {
 
 export interface Place { name: string; lat: number; lon: number; zoom: number; bbox?: [number, number, number, number] }
 
-/** OpenStreetMap's Nominatim allows at most one request a second per app: queue calls so P2 never sends them faster. */
+/** OpenStreetMap's Nominatim allows at most one request a second per app: queue calls so TerraGrade never sends them faster. */
 const NOMINATIM_GAP_MS = 1100;
 let nominatimNext = 0;
 async function nominatimSlot(): Promise<void> {

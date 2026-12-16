@@ -116,7 +116,7 @@ function shpFiles(type: number, contents: Uint8Array[], box: number[], zr?: [num
 export interface ShpResult { zip: Uint8Array; points: number }
 
 /** Design points every `step` cells (PointZ, z = design height) plus the boundary polygon, zipped. */
-export function designShapefiles(g: Grid, surf: Float32Array, mask: Uint8Array, boundary: Pt[], step: number, epsg: number, name = 'p2'): ShpResult {
+export function designShapefiles(g: Grid, surf: Float32Array, mask: Uint8Array, boundary: Pt[], step: number, epsg: number, name = 'terragrade'): ShpResult {
   const s = Math.max(1, Math.round(step));
   const recs: Uint8Array[] = [], rows: number[][] = [];
   const box = [Infinity, Infinity, -Infinity, -Infinity], zr: [number, number] = [Infinity, -Infinity];

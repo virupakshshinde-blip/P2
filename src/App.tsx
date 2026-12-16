@@ -634,7 +634,7 @@ export default function App() {
     const text = await f.text();
     const parsed = parseSurveyCsv(text, surveyFt ? 0.3048 : 1);
     if (parsed.points.length < 3) { setMsg('No x,y,z rows found in that file.'); return; }
-    if (parsed.points.length > MAX_SURVEY_POINTS) { setMsg(`That file has ${fmt(parsed.points.length)} points; P2 reads up to ${fmt(MAX_SURVEY_POINTS)}. Thin it first.`); return; }
+    if (parsed.points.length > MAX_SURVEY_POINTS) { setMsg(`That file has ${fmt(parsed.points.length)} points; TerraGrade reads up to ${fmt(MAX_SURVEY_POINTS)}. Thin it first.`); return; }
     let zone = ds.zone;
     let pts = parsed.points;
     if (parsed.geographic) {
@@ -706,7 +706,7 @@ export default function App() {
   }
 
   const sl = design && design.n === 1 && design.planes.length ? slopeSummary(design.planes[0]) : null;
-  const fileBase = (projectName || ds.name || 'p2').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) || 'p2';
+  const fileBase = (projectName || ds.name || 'terragrade').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) || 'terragrade';
   function exportDxf() {
     if (!design || !mask) return;
     const step = Math.max(1, Math.round(Math.max(tinStep, 5 / g.cell)));
@@ -846,7 +846,7 @@ export default function App() {
 
           <aside className={`csx-panel ${collapsed ? 'hide' : ''}`} aria-label="Controls">
             <div className="csx-head">
-              <span className="logo" aria-hidden>P2</span><b>P2</b><span className="muted small">field grading</span>
+              <span className="logo" aria-hidden>TG</span><b>TerraGrade</b><span className="muted small">field grading</span>
               <button className="icon sq" aria-label="Collapse panel" onClick={() => setCollapsed(true)}>‹</button>
             </div>
             <div className="csx-scroll">
@@ -1108,7 +1108,7 @@ export default function App() {
                 <button disabled={!design} onClick={exportDxf}>Design DXF</button>
                 <button disabled={!design} onClick={exportShp}>Shapefiles (.zip)</button>
               </div>
-              <p className="muted small">Trimble Field Level II .gps files use a closed format with no public spec, so P2 does not write them. Load the LandXML or DXF into Trimble Business Center or WM-Form and send it to the display from there.</p>
+              <p className="muted small">Trimble Field Level II .gps files use a closed format with no public spec, so TerraGrade does not write them. Load the LandXML or DXF into Trimble Business Center or WM-Form and send it to the display from there.</p>
               <p className="muted small">LandXML loads into Trimble, Topcon, Leica and most CAD tools (set the project to EPSG:{ds.epsg}). Grids are positive for cut.</p>
             </div>
           ))}
@@ -1292,7 +1292,7 @@ export default function App() {
               {msg && <div className="note-msg" role="status">{msg} <button className="link" onClick={() => setMsg('')}>OK</button></div>}
             </div>
           </aside>
-          {collapsed && <button className="csx-open" onClick={() => setCollapsed(false)}><span className="logo" aria-hidden>P2</span> ›</button>}
+          {collapsed && <button className="csx-open" onClick={() => setCollapsed(false)}><span className="logo" aria-hidden>TG</span> ›</button>}
 
           {fieldOk && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : multiBest && design ? `${design.n} sections, each its own plane` : undefined} />}
           {fieldOk && !legendOpen && <button className="legend-open" onClick={() => setLegendOpen(true)}>Legend ‹</button>}

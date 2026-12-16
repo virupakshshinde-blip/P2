@@ -29,7 +29,7 @@ export function dataQuality(q: QualityInput): Quality {
   const fellBack = q.source === 'global' && q.inUs;
   items.push({
     label: 'Source', value: src, level: q.source === 'global' ? 'bad' : 'ok',
-    note: fellBack ? 'The USGS lidar server did not answer, so P2 used rough terrain instead. Draw the field again later to get lidar.'
+    note: fellBack ? 'The USGS lidar server did not answer, so TerraGrade used rough terrain instead. Draw the field again later to get lidar.'
       : q.source === 'global' ? 'No public lidar here. Heights are good to a few metres: fine to look at, not to price dirt. Load a drone or survey DEM (Survey points panel) for real numbers.' : undefined,
   });
 

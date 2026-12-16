@@ -131,7 +131,7 @@ export function leveesGeoJson(levees: Levee[], toLonLat: (p: Pt) => Pt, depthUni
 
 export function leveesKml(levees: Levee[], toLonLat: (p: Pt) => Pt): string {
   const pm = levees.map((l, n) => `<Placemark><name>Levee ${n + 1}</name><Style><LineStyle><color>ff1e90ff</color><width>3</width></LineStyle></Style><LineString><coordinates>${l.pts.map(toLonLat).map(([x, y]) => `${x.toFixed(7)},${y.toFixed(7)},0`).join(' ')}</coordinates></LineString></Placemark>`).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>P2 levees</name>\n${pm}\n</Document></kml>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>TerraGrade levees</name>\n${pm}\n</Document></kml>\n`;
 }
 
 /**
