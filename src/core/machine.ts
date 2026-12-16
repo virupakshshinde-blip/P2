@@ -62,14 +62,14 @@ ${faces.join('\n')}
 }
 
 /** Laser setup sheet: per plane, the grade in each axis, main fall, and design height at its centre. */
-export function laserSheet(planes: Plane[], epsg: number, fieldName: string): string {
+export function laserSheet(planes: Plane[], epsg: number, fieldName: string, feet = false): string {
   const out = [`P2 laser setup sheet: ${fieldName}`, `Coordinates: EPSG:${epsg} (UTM metres). Grades in percent; + means rising to the east / north.`, ''];
   planes.forEach((p, n) => {
     const s = slopeSummary(p);
     out.push(
       `Plane ${n + 1}`,
       `  Reference point (E, N):   ${p.xc.toFixed(2)}, ${p.yc.toFixed(2)}`,
-      `  Design height there:      ${p.a.toFixed(3)} m`,
+      `  Design height there:      ${p.a.toFixed(3)} m${feet ? ` (${(p.a / 0.3048).toFixed(2)} ft)` : ''}`,
       `  East-west grade (X):      ${s.eastPct.toFixed(3)} %`,
       `  North-south grade (Y):    ${s.northPct.toFixed(3)} %`,
       `  Main fall:                ${s.fallPct.toFixed(3)} % toward ${compassName(s.fallDir)} (${s.fallDir.toFixed(1)}° from north)`,

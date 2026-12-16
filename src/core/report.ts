@@ -41,7 +41,7 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text(title, M, 13);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    doc.text(`${r.fieldName}  ·  ${date}`, W - M, 9, { align: 'right' });
+    doc.text(pdfSafe(`${r.fieldName}  ·  ${date}`), W - M, 9, { align: 'right' });
     doc.text(`${r.location}  ·  EPSG:${r.epsg}  ·  ${U.sys === 'us' ? 'US units (ft, yd³, ac)' : 'Metric (cm, m³, ha)'}`, W - M, 14, { align: 'right' });
     doc.setTextColor(20, 22, 26);
   };
@@ -85,20 +85,20 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
   doc.setFontSize(8.5); doc.setTextColor(20, 22, 26);
   doc.setFillColor(...CUT); doc.rect(M, y, 4, 4, 'F'); doc.text('Cut (C): lower the ground', M + 6, y + 3.3);
   doc.setFillColor(...FILL); doc.rect(M + 52, y, 4, 4, 'F'); doc.text('Fill (F): raise the ground', M + 58, y + 3.3);
-  doc.text(`White lines: section edges. Stakes every ${U.dist(r.stakeSpacing)}, rows A, B, C… from north, columns 1, 2, 3… from west.`, M, y + 9);
+  doc.text(`${r.sections.length > 1 ? 'White lines: section edges. ' : ''}Stakes every ${U.dist(r.stakeSpacing)}, rows A, B, C… from north, columns 1, 2, 3… from west.`, M, y + 9);
   y += 15;
   doc.setFontSize(9);
   for (const [k, v] of r.notes) {
     if (y > 262) break;
     doc.setFont('helvetica', 'bold'); doc.text(k, M, y);
     doc.setFont('helvetica', 'normal');
-    const lines = doc.splitTextToSize(v, W - 2 * M - 34);
+    const lines = doc.splitTextToSize(pdfSafe(v), W - 2 * M - 34);
     doc.text(lines, M + 34, y);
     y += 4.6 * lines.length + 1;
   }
 
   // ---- page 2: sections
-  doc.addPage(); header('Sections and design planes');
+  doc.addPage(); header(r.sections.length ? 'Sections and design planes' : 'Design surface');
   const cols = ['Sec', 'Area', 'Cut', 'Fill', 'C/F', 'Fall', 'E-W grade', 'N-S grade', 'Ref. height', 'Max cut', 'Max fill'];
   const cw = [10, 16, 20, 20, 12, 26, 18, 18, 22, 17, 17];
   y = 30;
@@ -122,7 +122,8 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
   y += 2;
   doc.setFontSize(8); doc.setTextColor(91, 100, 102);
   const expl = doc.splitTextToSize(
-    `Area in ${U.areaUnit}, volumes in ${U.volUnit}. Grades: + rises to the east or north. Ref. height is the design height at each section's centre (see the laser sheet export for coordinates). ` +
+    `Area in ${U.areaUnit}, volumes in ${U.volUnit}. ` +
+    (r.sections.length ? "Grades: + rises to the east or north. Ref. height is the design height at each section's centre (see the laser sheet export for coordinates). " : '') +
     (r.sections.length === 0 ? 'Optimised custom surface, not a plane: load the LandXML or DXF design surface into the machine instead of a laser setup. ' : '') +
     (r.sections.length > 1 ? (r.balance === 'section' ? 'Each section balances its own cut and fill. ' : 'Sections were shifted together so the whole field balances. ') + `Largest step between sections: ${U.depth(r.maxStep)}.` : ''),
     W - 2 * M);
@@ -163,4 +164,9 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
   }
   footer();
   return doc.output('blob');
+}
+
+/** The PDF's built-in fonts have no rupee sign or other non-Latin symbols: spell them out. */
+export function pdfSafe(t: string): string {
+  return t.replace(/₹\s?/g, 'Rs ').replace(/[≈]/g, '~').replace(/[→]/g, '->').replace(/[^\x00-\xff–—‘’“”•…€™·³²±÷°]/g, '?');
 }

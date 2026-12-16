@@ -51,10 +51,17 @@ export function zipStore(files: { name: string; data: Uint8Array }[]): Uint8Arra
 // ---- projection
 /** ESRI WKT for WGS 84 / UTM, from an EPSG code 326zz (north) or 327zz (south). Null for anything else. */
 export function utmPrj(epsg: number): string | null {
-  const north = epsg >= 32601 && epsg <= 32660, south = epsg >= 32701 && epsg <= 32760;
-  if (!north && !south) return null;
+  // WGS 84 (326zz north, 327zz south), NAD83 (269zz) and ETRS89 (258zz) UTM zones
+  const datums: { lo: number; hi: number; south: boolean; name: string; gcs: string }[] = [
+    { lo: 32601, hi: 32660, south: false, name: 'WGS_1984', gcs: 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]]' },
+    { lo: 32701, hi: 32760, south: true, name: 'WGS_1984', gcs: 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]]' },
+    { lo: 26901, hi: 26923, south: false, name: 'NAD_1983', gcs: 'GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]]' },
+    { lo: 25828, hi: 25838, south: false, name: 'ETRS_1989', gcs: 'GEOGCS["GCS_ETRS_1989",DATUM["D_ETRS_1989",SPHEROID["GRS_1980",6378137.0,298.257222101]]' },
+  ];
+  const d = datums.find((x) => epsg >= x.lo && epsg <= x.hi);
+  if (!d) return null;
   const zone = epsg % 100, cm = zone * 6 - 183;
-  return `PROJCS["WGS_1984_UTM_Zone_${zone}${north ? 'N' : 'S'}",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",${north ? '0.0' : '10000000.0'}],PARAMETER["Central_Meridian",${cm.toFixed(1)}],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]`;
+  return `PROJCS["${d.name}_UTM_Zone_${zone}${d.south ? 'S' : 'N'}",${d.gcs},PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",${d.south ? '10000000.0' : '0.0'}],PARAMETER["Central_Meridian",${cm.toFixed(1)}],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]`;
 }
 
 // ---- shapefile parts

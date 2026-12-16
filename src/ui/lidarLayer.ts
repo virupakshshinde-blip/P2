@@ -16,47 +16,62 @@ const tileBounds = (x: number, y: number, z: number) => {
 
 type TileData = { z: Float32Array; x0: number; y1: number; size: number; shade: Float32Array; slope: Float32Array; sun: string; mpp: number };
 const cache = new Map<string, TileData | null>();
-const pending = new Map<string, Promise<TileData | null>>();
-const failed = new Set<string>();
+const pending = new Map<string, Promise<boolean>>();
 
-async function loadTile(x: number, y: number, z: number): Promise<TileData | null> {
-  const key = `${z}/${x}/${y}`;
-  if (cache.has(key)) return cache.get(key)!;
-  if (pending.has(key)) return pending.get(key)!;
-  const job = (async () => {
-    const b = tileBounds(x, y, z);
-    const q = new URLSearchParams({
-      bbox: `${b.x0},${b.y1 - b.size},${b.x0 + b.size},${b.y1}`, bboxSR: '3857', imageSR: '3857', size: '256,256',
-      format: 'tiff', pixelType: 'F32', noData: '-9999', interpolation: 'RSP_BilinearInterpolation', f: 'image',
-    });
-    try {
-      // the USGS server sometimes times out or returns 5xx under load: retry with backoff
-      let r: Response | null = null;
-      for (let a = 0; a < 4; a++) {
-        try { r = await fetch(`${THREEDEP_URL}?${q}`); if (r.ok) break; if (r.status < 500 && r.status !== 429) break; } catch { r = null; }
-        await new Promise((ok) => setTimeout(ok, 600 * 2 ** a));
+/** One request fills a 2×2 block of map tiles: the USGS server takes about as long for 512 px as for 256 px. */
+async function loadBlock(bx: number, by: number, z: number): Promise<boolean> {
+  const b = tileBounds(2 * bx, 2 * by, z), S = 2 * b.size;
+  const q = new URLSearchParams({
+    bbox: `${b.x0},${b.y1 - S},${b.x0 + S},${b.y1}`, bboxSR: '3857', imageSR: '3857', size: '512,512',
+    format: 'tiff', pixelType: 'F32', noData: '-9999', interpolation: 'RSP_BilinearInterpolation', f: 'image',
+  });
+  try {
+    // the USGS server sometimes times out or returns 5xx under load: retry with backoff
+    let r: Response | null = null;
+    for (let a = 0; a < 4; a++) {
+      try { r = await fetch(`${THREEDEP_URL}?${q}`); if (r.ok) break; if (r.status < 500 && r.status !== 429) break; } catch { r = null; }
+      await new Promise((ok) => setTimeout(ok, 600 * 2 ** a));
+    }
+    if (!r || !r.ok) return false;
+    const tif = await fromArrayBuffer(await r.arrayBuffer());
+    const band = (await (await tif.getImage()).readRasters())[0] as unknown as ArrayLike<number>;
+    for (let ty = 0; ty < 2; ty++)
+      for (let tx = 0; tx < 2; tx++) {
+        const zz = new Float32Array(256 * 256);
+        let any = false;
+        for (let j = 0; j < 256; j++)
+          for (let i = 0; i < 256; i++) {
+            const v = band[(ty * 256 + j) * 512 + tx * 256 + i];
+            const k = j * 256 + i;
+            zz[k] = v < -1000 || v > 9000 ? NaN : v;
+            if (zz[k] === zz[k]) any = true;
+          }
+        const x = 2 * bx + tx, y = 2 * by + ty, tb = tileBounds(x, y, z);
+        if (!any) { cache.set(`${z}/${x}/${y}`, null); continue; }
+        // ground metres per pixel shrink with latitude in Web Mercator
+        const lat = (Math.atan(Math.sinh((tb.y1 - tb.size / 2) / R)) * 180) / Math.PI;
+        const mpp = (tb.size / 256) * Math.cos((lat * Math.PI) / 180);
+        const { shade, slope } = shadeArray(zz, 256, 256, mpp);
+        cache.set(`${z}/${x}/${y}`, { z: zz, ...tb, shade, slope, sun: '', mpp });
       }
-      if (!r || !r.ok) { failed.add(key); return null; }
-      const tif = await fromArrayBuffer(await r.arrayBuffer());
-      const band = (await (await tif.getImage()).readRasters())[0] as unknown as ArrayLike<number>;
-      const zz = new Float32Array(256 * 256);
-      let any = false;
-      for (let k = 0; k < zz.length; k++) { const v = band[k]; zz[k] = v < -1000 || v > 9000 ? NaN : v; if (zz[k] === zz[k]) any = true; }
-      if (!any) return null;
-      // ground metres per pixel shrink with latitude in Web Mercator
-      const lat = (Math.atan(Math.sinh((b.y1 - b.size / 2) / R)) * 180) / Math.PI;
-      const { shade, slope } = shadeArray(zz, 256, 256, (b.size / 256) * Math.cos((lat * Math.PI) / 180));
-      const mpp = (b.size / 256) * Math.cos((lat * Math.PI) / 180);
-      return { z: zz, ...b, shade, slope, sun: '', mpp };
-    } catch { failed.add(key); return null; }
-  })();
-  pending.set(key, job);
-  const t = await job;
-  pending.delete(key);
-  // a network failure is not "no lidar here": leave it uncached so the next view asks again
-  if (failed.has(key)) failed.delete(key); else cache.set(key, t);
-  if (t) window.dispatchEvent(new Event('lidar-tile'));
-  return t;
+    return true;
+  } catch { return false; }
+}
+
+/** A map tile's heights; `failed` means the server did not answer (as opposed to no lidar there). */
+async function loadTile(x: number, y: number, z: number): Promise<{ t: TileData | null; failed: boolean }> {
+  const key = `${z}/${x}/${y}`;
+  if (cache.has(key)) return { t: cache.get(key)!, failed: false };
+  const bkey = `${z}/${x >> 1}/${y >> 1}`;
+  let job = pending.get(bkey);
+  if (!job) {
+    job = loadBlock(x >> 1, y >> 1, z);
+    pending.set(bkey, job);
+    job.then((ok) => { pending.delete(bkey); if (ok) window.dispatchEvent(new Event('lidar-tile')); });
+  }
+  const ok = await job;
+  // a network failure is not "no lidar here": nothing is cached, so the next try asks again
+  return ok ? { t: cache.get(key) ?? null, failed: false } : { t: null, failed: true };
 }
 
 /** Height (m) under a lat/lon from whatever lidar tiles are loaded, best zoom first. NaN if none. */
@@ -73,16 +88,19 @@ export function lidarAt(lat: number, lon: number, maxZ = 16): number {
   return NaN;
 }
 
-/** Lowest and highest loaded lidar inside a lat/lon box, for "Fit to view". */
+/** Colour range for the loaded lidar inside a lat/lon box, for "Fit to view": the 1st to 99th percentile, so one bad pixel cannot stretch it. */
 export function lidarRange(b: L.LatLngBounds, z: number): [number, number] | null {
-  let lo = Infinity, hi = -Infinity;
+  const vals: number[] = [];
   for (const [key, t] of cache) {
     if (!t || !key.startsWith(`${z}/`)) continue;
     const lon0 = (t.x0 / HALF) * 180, lon1 = ((t.x0 + t.size) / HALF) * 180;
     const lat1 = (Math.atan(Math.sinh(t.y1 / R)) * 180) / Math.PI, lat0 = (Math.atan(Math.sinh((t.y1 - t.size) / R)) * 180) / Math.PI;
     if (!b.intersects(L.latLngBounds([lat0, lon0], [lat1, lon1]))) continue;
-    for (let k = 0; k < t.z.length; k += 3) { const v = t.z[k]; if (v === v) { if (v < lo) lo = v; if (v > hi) hi = v; } }
+    for (let k = 0; k < t.z.length; k += 5) { const v = t.z[k]; if (v === v) vals.push(v); }
   }
+  if (vals.length < 20) return null;
+  const a = Float32Array.from(vals).sort();
+  const lo = a[Math.floor(a.length * 0.01)], hi = a[Math.min(a.length - 1, Math.floor(a.length * 0.99))];
   return lo < hi ? [lo, hi] : null;
 }
 
@@ -92,10 +110,18 @@ export function makeLidarLayer(style: () => LidarStyle, onTile?: () => void) {
     createTile(coords: L.Coords, done: (e: Error | undefined, t: HTMLElement) => void) {
       const c = document.createElement('canvas');
       c.width = 256; c.height = 256;
-      loadTile(coords.x, coords.y, coords.z).then((t) => {
+      loadTile(coords.x, coords.y, coords.z).then(({ t, failed }) => {
         if (t) paint(c, t, style());
         done(undefined, c);
         onTile?.();
+        // the server was busy: try this tile again a few times while it is still on screen
+        if (failed) {
+          const again = (n: number) => setTimeout(() => {
+            if (!c.isConnected) return;
+            loadTile(coords.x, coords.y, coords.z).then((r) => { if (r.t) paint(c, r.t, style()); else if (r.failed && n < 3) again(n + 1); });
+          }, 4000 * 2 ** n);
+          again(0);
+        }
       });
       return c;
     },

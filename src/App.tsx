@@ -59,6 +59,11 @@ function sampleDataset(): { ds: Dataset; boundary: Pt[] } {
 /** Round UTM to the millimetre so a saved field reopens with exactly the same cells. */
 const mm = (p: Pt): Pt => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000];
 const fmt = (v: number) => Math.round(v).toLocaleString('en-US');
+/** Contour intervals offered, in metres: tenths of a foot in US units, round centimetres in metric. */
+const CONTOUR_US = [0.1, 0.2, 0.25, 0.5, 1].map((f) => +(f * 0.3048).toFixed(5));
+const CONTOUR_M = [0.03, 0.05, 0.1, 0.2, 0.5];
+const YD3 = 0.764554858; // m³ in a cubic yard
+const nearest = (list: number[], v: number) => list.reduce((b, x) => (Math.abs(x - v) < Math.abs(b - v) ? x : b), list[0]);
 
 /** Save a file with a normal browser download. */
 async function download(name: string, data: Blob | string, type = 'text/plain'): Promise<string | null> {
@@ -105,6 +110,8 @@ export default function App() {
   const [showFlow, setShowFlow] = useState(false);
   const [unitSys, setUnitSys] = useState<UnitSystem>('us');
   const U = useMemo(() => makeUnits(unitSys), [unitSys]);
+  // keep the contour interval on one of the choices the new unit system offers
+  useEffect(() => { setIntervalM((v) => nearest(unitSys === 'us' ? CONTOUR_US : CONTOUR_M, v)); }, [unitSys]);
   const [ratio, setRatio] = useState(1.2);
   const [designKind, setDesignKind] = useState<'plane' | 'optimised'>('plane');
   const [optMinPct, setOptMinPct] = useState(0.1); // least fall, %
@@ -137,7 +144,7 @@ export default function App() {
   const [m3PerHour, setM3PerHour] = useState(120);
   const [tinStep, setTinStep] = useState(5);
   const [query, setQuery] = useState('');
-  const [goto, setGoto] = useState<{ lat: number; lon: number; z: number; key: number } | null>(null);
+  const [goto, setGoto] = useState<{ lat: number; lon: number; z: number; key: number; bbox?: [number, number, number, number] } | null>(null);
   const [projects, setProjects] = useState<SavedProject[]>(() => { try { return listProjects(); } catch { return []; } });
   const [projectName, setProjectName] = useState('');
   const [panel, setPanel] = useState<string>('design');
@@ -193,11 +200,15 @@ export default function App() {
   const picked = useRef(''); // the place last searched or picked: don't offer suggestions for it again
   const [legendOpen, setLegendOpen] = useState(true);
   const [help, setHelp] = useState(false);
+  const [news, setNews] = useState(false);
   const mapRef = useRef<LMap | null>(null);
   const { g } = ds;
 
   // soil belongs to a field: forget it when a different field is loaded
-  useEffect(() => { setSoil(null); setSoilClass(''); setProfileLine([]); setPondLine([]); setTileMain([]); setEdits([]); setWell(null); setRange(null); }, [ds]);
+  useEffect(() => {
+    setSoil(null); setSoilClass(''); setProfileLine([]); setPondLine([]); setTileMain([]); setEdits([]); setWell(null); setRange(null);
+    if (ds.source !== 'survey') { setSurvey([]); setSurveyCmp(null); } // survey dots belong to the field they were compared with
+  }, [ds]);
 
   
   const slopeShade = useMemo(() => shadeArray(g.z, g.w, g.h, g.cell, sun), [g, sun]);
@@ -434,6 +445,7 @@ export default function App() {
       const s = sampleDataset();
       setDs({ ...s.ds, name: name || s.ds.name });
       setBoundary(ring.map(([x, y]) => mm(lonLatToUtm(x, y, SAMPLE_DEM.utmZone))));
+      setMsg(`${name || 'Field'} loaded on the built-in sample lidar.`);
       return true;
     }
     return loadLive(ring, name);
@@ -444,8 +456,8 @@ export default function App() {
       const rings = await ringsFromFile(f);
       if (!rings.length) { setMsg('No polygon found in that file.'); return; }
       const ring = rings.sort((a, b) => b.length - a.length)[0];
-      await useRing(ring, f.name.replace(/\.[^.]+$/, ''));
-      if (rings.length > 1) setMsg(`That file has ${rings.length} polygons; using the one with the most corners.`);
+      const ok = await useRing(ring, f.name.replace(/\.[^.]+$/, ''));
+      if (ok && rings.length > 1) setMsg(`That file has ${rings.length} polygons; using the one with the most corners.`);
     } catch (e) { setMsg(`Could not read ${f.name} (${(e as Error).message}).`); }
   }
 
@@ -461,8 +473,8 @@ export default function App() {
     if (!query.trim()) return;
     try {
       const r = await geocode(query);
-      if (r) setGoto({ lat: r[0], lon: r[1], z: 16, key: Date.now() });
-      else setMsg('No place found for that search.');
+      if (r) setGoto({ lat: r.lat, lon: r.lon, z: r.zoom, bbox: r.bbox, key: Date.now() });
+      else setMsg('No place found for that search. Try a town and state, or type lat, lon.');
     } catch (e) { setMsg(`Search failed (${(e as Error).message}). Type lat, lon instead.`); }
   }
 
@@ -538,6 +550,13 @@ export default function App() {
     } finally { setSoilBusy(false); }
   }
 
+  // notes clear themselves: problems stay up longer than plain news
+  useEffect(() => {
+    if (!msg) return;
+    const t = setTimeout(() => setMsg(''), /^(Could not|No |None |Search failed|Location not|This browser)/.test(msg) ? 30000 : 12000);
+    return () => clearTimeout(t);
+  }, [msg]);
+
   async function save(name: string, data: Blob | string, type?: string) { const e = await download(name, data, type); if (e) setMsg(e); }
 
   async function exportPdf() {
@@ -549,14 +568,14 @@ export default function App() {
     if (haulText) notes.push(['Haul', haulText]);
     if (pond) notes.push(['Pond', pond.kind === 'valley' ? `Valley dam ${U.dist(pond.r.damLength)} long holds ${acft(pond.r.storage)} at ${U.elev(pond.r.level)}${pond.r.spillsAroundEnd ? ' (spills round the end first)' : ''}; ${U.vol(pond.r.damFill)} ${U.volUnit} of fill` : `Ring reservoir holds ${acft(pond.r.storage)}; ${U.vol(pond.r.dug)} ${U.volUnit} dug`]);
     if (leveeOn && levees.length) notes.push(['Rice levees', `${levees.length} levees at ${U.depth(leveeDrop)} drop, ${U.dist(leveeLen)} in all`]);
-    if (tile && tileMoney) notes.push(['Tile drainage', `${U.dist(tileTotalLen)} of pipe (${[...tile.lengthBySize].sort((a, b) => a[0] - b[0]).map(([sz, m]) => `${sz}" ${U.dist(m)}`).join(', ')}), about ${money(tileMoney.total)}; outlet invert ${U.elev(tile.outletInvert)}, peak ${(tile.peakFlow * 35.3147).toFixed(2)} cfs`]);
+    if (tile && tileMoney) notes.push(['Tile drainage', `${U.dist(tileTotalLen)} of pipe (${[...tile.lengthBySize].sort((a, b) => a[0] - b[0]).map(([sz, m]) => `${sz}" ${U.dist(m)}`).join(', ')}), about ${money(tileMoney.total)}; ${tile.outlets && tile.outlets.length > 1 ? `${tile.outlets.length} outlets, the biggest` : 'outlet'} invert ${U.elev(tile.outletInvert)}, peak ${U.sys === 'us' ? `${(tile.peakFlow * 35.3147).toFixed(2)} cfs` : `${(tile.peakFlow * 1000).toFixed(1)} L/s`}`]);
     notes.push(['Ponding today', `${drainage.ponds.length} low spots deeper than 3 cm, ${U.vol(pondVol)} ${U.volUnit} of storage before they spill`]);
     const blob = await cutSheetPdf({
       fieldName: projectName || ds.name, location: centreLL ? `${centreLL[1].toFixed(5)}, ${centreLL[0].toFixed(5)}` : '', epsg: ds.epsg, units: U, ratio, balance,
       work: design.work, area, band, sections: design.planes.map((p, k) => ({ plane: p, work: design.perZone[k] })), maxStep: design.maxStep,
       stakes: stakeInfo.stakes, stakeRows: stakeInfo.rows, stakeCols: stakeInfo.cols, stakeSpacing, mapPng: png, notes,
     });
-    await save('p2-cut-sheet.pdf', blob, 'application/pdf');
+    await save(`${fileBase}-cut-sheet.pdf`, blob, 'application/pdf');
   }
 
   const sl = design && design.n === 1 && design.planes.length ? slopeSummary(design.planes[0]) : null;
@@ -652,6 +671,8 @@ export default function App() {
   const fieldAcres = U.area(area);
   const cutPerArea = design && area ? design.work.cut / (U.sys === 'us' ? area / 4046.8564 : area / 1e4) : 0;
   const fallNow = sl ? { pct: sl.fallPct, hdg: ((sl.fallDir % 360) + 360) % 360 } : { pct: Math.hypot(fixE, fixN), hdg: ((Math.atan2(-fixE, -fixN) * 180) / Math.PI + 360) % 360 };
+  // several best-fit planes have several slopes: don't show one made-up slope for all of them
+  const multiBest = !!design && design.n > 1 && slopeMode === 'best';
   const goTab = (t: FieldTab) => { setFieldTab(t); if (t === 'levees') setLeveeOn(true); setMode('none'); };
   const tileSizes = tile ? [...tile.lengthBySize].sort((a, b) => a[0] - b[0]) : [];
   const flownText = ds.lidar?.collectEnd ? `${new Date(ds.lidar.collectStart + 'T00:00:00').toLocaleString('en-US', { month: 'short', year: 'numeric' })} – ${new Date(ds.lidar.collectEnd + 'T00:00:00').toLocaleString('en-US', { month: 'short', year: 'numeric' })}` : '';
@@ -663,10 +684,10 @@ export default function App() {
           <MapView
             g={g} zone={ds.zone} layer={layer} shade={shade} mask={mask} zmin={lo} zmax={hi} cutfill={cutfill} cfRange={cfRange} depth={drainage.depth}
             slope={slopeShade.slope} basins={sheds?.basin ?? null}
-            segs={segs} segsDesign={segsDesign} flowArea={detail === 'coarse' ? 20000 : detail === 'fine' ? 1500 : 6000} drainage={drainage} showFlow={fieldTab === 'drainage' && flowOn} boundary={boundary} sectionLines={sectionLines} sectionEdges={edges}
+            segs={segs} segsDesign={segsDesign} flowArea={detail === 'coarse' ? 20000 : detail === 'fine' ? 1500 : 6000} drainage={drainage} showFlow={fieldTab === 'drainage' && flowOn} boundary={boundary} sectionLines={fieldTab === 'cutfill' ? sectionLines : []} sectionEdges={fieldTab === 'cutfill' ? edges : []}
             stakes={stakeInfo?.stakes ?? []} stakeSpacing={stakeSpacing} showStakes={showStakes && fieldTab === 'cutfill'} surveyPts={survey} units={U} mode={mode}
             levees={fieldTab === 'levees' ? levees : []} pondLine={fieldTab === 'pond' ? pondLine : []} pondRing={pondType === 'ring'} pondWater={fieldTab === 'pond' ? pondWater : null} onPondLine={(l) => { setPondLine(l); setMode('none'); }}
-            tileMain={fieldTab === 'tile' ? tileMain : []} tileRuns={tile?.runs ?? []} tileOutlet={tile?.outlet ?? null} onTileMain={(l) => { setTileMain(l); setTilePattern('custom'); setMode('none'); }}
+            tileMain={fieldTab === 'tile' ? tileMain : []} tileRuns={tile?.runs ?? []} tileOutlets={tile ? tile.outlets?.map((o) => o.pt) ?? [tile.outlet] : []} onTileMain={(l) => { setTileMain(l); setTilePattern('custom'); setMode('none'); }}
             profileLine={profileLine} onProfileLine={(l) => { setProfileLine(l); setMode('none'); }}
             onBoundary={setBoundary} onSectionLines={setSectionLines} readout={readout} fieldInfo={fieldInfo} fitKey={ds.key} basemap={basemap} opacity={fieldOp}
             ponds={bigPonds.slice(0, 8)} goto={goto}
@@ -692,7 +713,7 @@ export default function App() {
                     </div>
                     <button onClick={onSearch}>Go</button>
                     {sugg.length > 0 && (
-                      <ul className="sugg">{sugg.map((q) => <li key={q.name}><button onClick={() => { picked.current = q.name.split(',')[0]; setQuery(q.name.split(',')[0]); setSugg([]); setGoto({ lat: q.lat, lon: q.lon, z: q.zoom, key: Date.now() }); }}>{q.name}</button></li>)}</ul>
+                      <ul className="sugg">{sugg.map((q) => <li key={q.name}><button onClick={() => { picked.current = q.name.split(',')[0]; setQuery(q.name.split(',')[0]); setSugg([]); setGoto({ lat: q.lat, lon: q.lon, z: q.zoom, bbox: q.bbox, key: Date.now() }); }}>{q.name}</button></li>)}</ul>
                     )}
                   </div>
                   <div className="lbl">Rendering</div>
@@ -726,7 +747,7 @@ export default function App() {
               {sec('tools', 'Tools', (
                 <div className="tools">
                   <button className={mode === 'profile' ? 'on-out' : ''} onClick={() => { setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); }}><span className="ti">⟋</span> Draw elevation profile</button>
-                  <button className={mode === 'boundary' ? 'on-out' : ''} onClick={() => { setBoundary([]); setSectionLines([]); setMode('boundary'); }}><span className="ti">⬚</span> Draw field area</button>
+                  <button className={mode === 'boundary' ? 'on-out' : ''} onClick={() => { setBoundary([]); setSectionLines([]); setMode('boundary'); setMsg(''); }}><span className="ti">⬚</span> Draw field area</button>
                   <label className="tool-file"><span className="ti">⇪</span> Import boundary<input type="file" accept=".kml,.geojson,.json,.zip" onChange={(e) => e.target.files?.[0] && onBoundaryFile(e.target.files[0])} /></label>
                   {!closed && mode !== 'boundary' && <button onClick={() => { const s = sampleDataset(); setDs(s.ds); setBoundary(s.boundary); setSectionLines([]); setMode('none'); }}><span className="ti">◫</span> Load sample field</button>}
                 </div>
@@ -749,7 +770,7 @@ export default function App() {
 
                       {fieldTab === 'drainage' && (
                         <div className="tabbody">
-                          <p className="small muted">{flowOn && flowStats ? `${flowStats.outlets} outlets · water stands on ${U.area(flowStats.wet)} ${U.areaUnit} (${U.vol(flowStats.vol)} ${U.volUnit})` : 'Tracing water…'}</p>
+                          <p className="small muted">{flowOn && flowStats ? `${flowStats.outlets} outlets · water stands on ${U.area(flowStats.wet)} ${U.areaUnit} (${U.vol(flowStats.vol)} ${U.volUnit})` : 'Press Flow to see where water runs off and where it stands.'}</p>
                           <button className="blue big" onClick={() => setFlowOn(!flowOn)}>≋ {flowOn ? 'Hide flow' : 'Flow'}</button>
                           <div className="row-sb"><span className="small">Detail</span>
                             <select value={detail} onChange={(e) => setDetail(e.target.value as 'coarse' | 'normal' | 'fine')}><option value="coarse">Coarse</option><option value="normal">Normal</option><option value="fine">Fine</option></select>
@@ -794,8 +815,8 @@ export default function App() {
                             {slopeMode === 'fixed' && <button className="icon sq" title="Back to best fit" onClick={() => setSlopeMode('best')}>↶</button>}
                           </div>
                           <div className="range-row">
-                            <label className="stack"><span>Slope %</span><input type="number" step={0.01} value={+fallNow.pct.toFixed(3)} onChange={(e) => setSlopeHeading(+e.target.value, fallNow.hdg)} /></label>
-                            <label className="stack"><span>Heading °</span><input type="number" step={1} value={+fallNow.hdg.toFixed(1)} onChange={(e) => setSlopeHeading(fallNow.pct, +e.target.value)} /></label>
+                            <label className="stack"><span>Slope %</span><input type="number" step={0.01} placeholder={multiBest ? 'per section' : ''} value={multiBest ? '' : +fallNow.pct.toFixed(3)} onChange={(e) => setSlopeHeading(+e.target.value, fallNow.hdg)} /></label>
+                            <label className="stack"><span>Heading °</span><input type="number" step={1} placeholder={multiBest ? 'per section' : ''} value={multiBest ? '' : +fallNow.hdg.toFixed(1)} onChange={(e) => setSlopeHeading(fallNow.pct, +e.target.value)} /></label>
                           </div>
                           </>) : (<>
                           <div className="range-row">
@@ -813,7 +834,7 @@ export default function App() {
                           <div className="row-sb"><span className="small">Cut : fill ratio</span><input type="number" step={0.05} min={0.5} max={3} value={ratio} onChange={(e) => setRatio(Math.min(3, Math.max(0.5, +e.target.value || 1)))} /></div>
                           <div className="row-sb"><span className="small">Contours</span>
                             <select value={interval} onChange={(e) => setIntervalM(+e.target.value)}>
-                              {(U.sys === 'us' ? [0.1, 0.2, 0.25, 0.5, 1] : [0.03, 0.05, 0.1, 0.2, 0.5].map((v) => v / 0.3048)).map((f) => +(f * 0.3048).toFixed(4)).map((v) => <option key={v} value={v}>{U.sys === 'us' ? `${(v / 0.3048).toFixed(2)} ft` : `${Math.round(v * 100)} cm`}</option>)}
+                              {(U.sys === 'us' ? CONTOUR_US : CONTOUR_M).map((v) => <option key={v} value={v}>{U.sys === 'us' ? `${(v / 0.3048).toFixed(2)} ft` : `${Math.round(v * 100)} cm`}</option>)}
                             </select></div>
                           <div className="row-sb small"><label><input type="checkbox" checked={contExisting} onChange={(e) => setContExisting(e.target.checked)} /> Existing</label><label><input type="checkbox" checked={contDesign} onChange={(e) => setContDesign(e.target.checked)} /> Design</label></div>
                           {contExisting && tooDense && <p className="small muted">Existing contours are too dense at {U.depth(interval)}. Try a larger interval.</p>}
@@ -827,7 +848,9 @@ export default function App() {
                           <button className="more" onClick={() => setCfMore(!cfMore)}>{cfMore ? '▾' : '▸'} More options</button>
                           {cfMore && <div className="extras">          {P('sections', 'Sections', (
             <div className="stack-v">
-              <p className="small">Press <b>Split into sections</b> above the map and draw lines across the field. Each section gets its own plane.</p>
+              <p className="small">Draw lines across the field to split it. Each section gets its own plane.</p>
+              <button className={mode === 'sections' ? 'on-out' : ''} disabled={designKind !== 'plane'} onClick={() => setMode(mode === 'sections' ? 'none' : 'sections')}>{mode === 'sections' ? 'Stop drawing' : '✎ Draw a split line'}</button>
+              {designKind !== 'plane' && <p className="small muted">Sections are for plane designs. The optimised surface already bends to the ground.</p>}
               <div className="row" role="radiogroup" aria-label="Balance">
                 <label><input type="radio" checked={balance === 'section'} onChange={() => setBalance('section')} /> Balance each section</label>
                 <label><input type="radio" checked={balance === 'field'} onChange={() => setBalance('field')} /> Balance whole field</label>
@@ -849,7 +872,7 @@ export default function App() {
               <p className="small">{stakeInfo ? `${stakeInfo.stakes.length} stakes, rows A, B, C… from north and columns from west. Zoom in to read the values on the map.` : 'Draw a field first.'}</p>
               <div className="row wrap">
                 <button className="primary" disabled={!stakeInfo} onClick={exportPdf}>Cut sheet PDF</button>
-                <button disabled={!stakeInfo} onClick={() => stakeInfo && save('p2-stakes.csv', stakesCsv(stakeInfo.stakes, (x, y) => utmToLonLat(x, y, ds.zone) as [number, number], ds.epsg, U.sys === 'us' ? 'ft' : 'cm'), 'text/csv')}>Stakes CSV</button>
+                <button disabled={!stakeInfo} onClick={() => stakeInfo && save(`${fileBase}-stakes.csv`, stakesCsv(stakeInfo.stakes, (x, y) => utmToLonLat(x, y, ds.zone) as [number, number], ds.epsg, U.sys === 'us' ? 'ft' : 'cm'), 'text/csv')}>Stakes CSV</button>
               </div>
             </div>
           ), stakeInfo ? `${stakeInfo.stakes.length} stakes` : '')}
@@ -857,7 +880,7 @@ export default function App() {
             <div className="stack-v">
               <label>Vertical error (RMSE, cm) <input type="number" min={1} max={50} value={Math.round(rmse * 100)} onChange={(e) => setRmse(Math.max(0.01, +e.target.value / 100))} /></label>
               <label>Error patch size (m) <input type="number" min={5} max={200} value={corrLen} onChange={(e) => setCorrLen(+e.target.value)} /></label>
-              <p className="muted small">24 runs add lidar-like error (mostly in patches, some random), refit and rebalance, and report the 5th to 95th percentile of cut. The default comes from the lidar quality level.</p>
+              <p className="muted small">{optOpts ? 12 : 24} runs add lidar-like error (mostly in patches, some random), refit and rebalance, and report the 5th to 95th percentile of cut. The default comes from the lidar quality level.</p>
             </div>
           ))}
           {P('soilhaul', 'Soil and haul cost', (
@@ -872,12 +895,18 @@ export default function App() {
               <hr />
               <div className="row wrap">
                 <label>Currency <select value={currency} onChange={(e) => setCurrency(e.target.value)}>{['$', '₹', '€', '£'].map((c) => <option key={c}>{c}</option>)}</select></label>
-                <label>Machine m³/hour <input type="number" min={1} value={m3PerHour} onChange={(e) => setM3PerHour(+e.target.value)} /></label>
-                <label>Cost per m³ (first 100 m) <input type="number" min={0} step={0.1} value={perM3} onChange={(e) => setPerM3(+e.target.value)} /></label>
-                <label>Extra per m³ per 100 m <input type="number" min={0} step={0.1} value={per100m} onChange={(e) => setPer100m(+e.target.value)} /></label>
+                {U.sys === 'us' ? (<>
+                  <label>Machine yd³/hour <input type="number" min={1} value={Math.round(m3PerHour / YD3)} onChange={(e) => setM3PerHour(Math.max(1, +e.target.value) * YD3)} /></label>
+                  <label>Cost per yd³ (first 328 ft) <input type="number" min={0} step={0.05} value={+(perM3 * YD3).toFixed(2)} onChange={(e) => setPerM3(Math.max(0, +e.target.value) / YD3)} /></label>
+                  <label>Extra per yd³ per 328 ft <input type="number" min={0} step={0.05} value={+(per100m * YD3).toFixed(2)} onChange={(e) => setPer100m(Math.max(0, +e.target.value) / YD3)} /></label>
+                </>) : (<>
+                  <label>Machine m³/hour <input type="number" min={1} value={Math.round(m3PerHour)} onChange={(e) => setM3PerHour(Math.max(1, +e.target.value))} /></label>
+                  <label>Cost per m³ (first 100 m) <input type="number" min={0} step={0.1} value={+perM3.toFixed(2)} onChange={(e) => setPerM3(Math.max(0, +e.target.value))} /></label>
+                  <label>Extra per m³ per 100 m <input type="number" min={0} step={0.1} value={+per100m.toFixed(2)} onChange={(e) => setPer100m(Math.max(0, +e.target.value))} /></label>
+                </>)}
               </div>
               {haulText && <p className="small">{haulText}.</p>}
-              <p className="muted small">Rates are examples; enter your contractor's. Haul distance matches each 20 m block of cut to the nearest fill.</p>
+              <p className="muted small">Rates are examples; enter your contractor's. Haul distance matches each {U.sys === 'us' ? '66 ft' : '20 m'} block of cut to the nearest fill.</p>
             </div>
           ))}
           {P('survey', 'Survey points', (
@@ -902,21 +931,21 @@ export default function App() {
             <div className="stack-v">
               <div className="row wrap">
                 <button className="primary" disabled={!stakeInfo} onClick={exportPdf}>Cut sheet PDF</button>
-                <button disabled={!mask} onClick={() => mask && save('p2-cutfill.csv', gridCsv(g, mask, design?.surface ?? null, ds.epsg), 'text/csv')}>Cell CSV</button>
-                <button disabled={!closed} onClick={() => save('p2-field.geojson', boundaryGeoJson(boundary, toLonLat, summary), 'application/geo+json')}>GeoJSON</button>
+                <button disabled={!mask} onClick={() => mask && save(`${fileBase}-cutfill.csv`, gridCsv(g, mask, design?.surface ?? null, ds.epsg), 'text/csv')}>Cell CSV</button>
+                <button disabled={!closed} onClick={() => save(`${fileBase}-field.geojson`, boundaryGeoJson(boundary, toLonLat, summary), 'application/geo+json')}>GeoJSON</button>
               </div>
               <p className="small"><b>For grading machines</b></p>
               <label>LandXML point spacing (cells) <input type="number" min={1} max={50} value={tinStep} onChange={(e) => setTinStep(Math.max(1, +e.target.value))} /></label>
               <div className="row wrap">
-                <button disabled={!design} onClick={() => { if (design) { const r = landXml(g, design.surface, tinStep, ds.epsg); save('p2-design.xml', r.xml, 'application/xml'); setMsg(`LandXML: ${fmt(r.points)} points, ${fmt(r.faces)} triangles.`); } }}>Design surface (LandXML)</button>
-                <button disabled={!design} onClick={() => design && save('p2-design.asc', asciiGrid(g, design.surface))}>Design grid (.asc)</button>
-                <button disabled={!cutfill} onClick={() => cutfill && save('p2-cutfill.asc', asciiGrid(g, cutfill.map((v) => -v)))}>Cut/fill grid (.asc)</button>
-                <button disabled={!design || !design.planes.length} title={design && !design.planes.length ? 'An optimised surface is not a plane: use LandXML or DXF' : ''} onClick={() => design && save('p2-laser-setup.txt', laserSheet(design.planes, ds.epsg, projectName || ds.name))}>Laser setup sheet</button>
+                <button disabled={!design} onClick={() => { if (design) { const r = landXml(g, design.surface, tinStep, ds.epsg); save(`${fileBase}-design.xml`, r.xml, 'application/xml'); setMsg(`LandXML: ${fmt(r.points)} points, ${fmt(r.faces)} triangles.`); } }}>Design surface (LandXML)</button>
+                <button disabled={!design} onClick={() => design && save(`${fileBase}-design.asc`, asciiGrid(g, design.surface))}>Design grid (.asc)</button>
+                <button disabled={!cutfill} onClick={() => cutfill && save(`${fileBase}-cutfill.asc`, asciiGrid(g, cutfill.map((v) => -v)))}>Cut/fill grid (.asc)</button>
+                <button disabled={!design || !design.planes.length} title={design && !design.planes.length ? 'An optimised surface is not a plane: use LandXML or DXF' : ''} onClick={() => design && save(`${fileBase}-laser-setup.txt`, laserSheet(design.planes, ds.epsg, projectName || ds.name, U.sys === 'us'))}>Laser setup sheet</button>
                 <button disabled={!design} onClick={exportDxf}>Design DXF</button>
                 <button disabled={!design} onClick={exportShp}>Shapefiles (.zip)</button>
               </div>
               <p className="muted small">Trimble Field Level II .gps files use a closed format with no public spec, so P2 does not write them. Load the LandXML or DXF into Trimble Business Center or WM-Form and send it to the display from there.</p>
-              <p className="muted small">LandXML loads into Trimble, Topcon, Leica and most CAD tools (set the project to EPSG:{ds.epsg}). Grids are positive for cut. In the hosted demo you confirm each download.</p>
+              <p className="muted small">LandXML loads into Trimble, Topcon, Leica and most CAD tools (set the project to EPSG:{ds.epsg}). Grids are positive for cut.</p>
             </div>
           ))}
           {P('projects', 'Projects', (
@@ -943,18 +972,18 @@ export default function App() {
                           <div className="row-sb small"><span>Drop between levees</span><span className="mono">{U.sys === 'us' ? `${(leveeDrop / 0.3048).toFixed(2)} ft` : `${Math.round(leveeDrop * 100)} cm`}</span></div>
                           <input className="full" type="range" min={0.03} max={0.6096} step={0.00762} value={leveeDrop} onChange={(e) => setLeveeDrop(+e.target.value)} />
                           <p className="small muted">{leveeTooMany ? `This field falls ${U.depth(zs.max - zs.min)}, which is too much for levees ${U.depth(leveeDrop)} apart. Raise the drop between levees.` : levees.length ? `${levees.length} levees · ${U.dist(leveeLen)} in all` : 'Laying out levees…'}</p>
-                          <button className={`green big ${mode === 'well' ? 'on-out' : ''}`} onClick={() => setMode(mode === 'well' ? 'none' : 'well')}>✎ Edit levees · well · pipe</button>
-                          {well && <p className="small muted">Well at the marked spot; water runs down the paddies from there.</p>}
+                          <button className={`green big ${mode === 'well' ? 'on-out' : ''}`} onClick={() => setMode(mode === 'well' ? 'none' : 'well')}>{mode === 'well' ? 'Tap the map where the well is' : well ? '✎ Move the well' : '✎ Mark the well'}</button>
+                          {well && <p className="small muted">{(() => { const z = sample(g, well[0], well[1]); return Number.isNaN(z) ? 'Well marked off the loaded ground.' : `Well marked at ${U.elev(z)}${z < (zs.min + zs.max) / 2 ? '. That is in the lower half of the field, so the paddies above it need water piped uphill.' : '. Water runs from it down through the paddies.'}`; })()}</p>}
                           <button className="more" onClick={() => setLeveeMore(!leveeMore)}>{leveeMore ? '▾' : '▸'} More options</button>
                           {leveeMore && (
                             <div className="stack-v">
                               <label>Along <select value={leveeSrc} onChange={(e) => setLeveeSrc(e.target.value as 'design' | 'existing')}><option value="existing">existing ground</option><option value="design" disabled={!design}>graded surface</option></select></label>
-                              <button disabled={!levees.length} onClick={() => save('p2-levees.kml', leveesKml(levees, toLonLat), 'application/vnd.google-earth.kml+xml')}>Levees KML</button>
+                              <button disabled={!levees.length} onClick={() => save(`${fileBase}-levees.kml`, leveesKml(levees, toLonLat), 'application/vnd.google-earth.kml+xml')}>Levees KML</button>
                             </div>
                           )}
                           <div className="row">
                             <button className="blue grow" onClick={() => setTab('3d')}>⬡ View in 3D</button>
-                            <button className="grow" disabled={!levees.length} onClick={() => save('p2-levees.geojson', leveesGeoJson(levees, toLonLat, U.sys === 'us' ? 'ft' : 'm'), 'application/geo+json')}>Export levees</button>
+                            <button className="grow" disabled={!levees.length} onClick={() => save(`${fileBase}-levees.geojson`, leveesGeoJson(levees, toLonLat, U.sys === 'us' ? 'ft' : 'm'), 'application/geo+json')}>Export levees</button>
                           </div>
                         </div>
                       )}
@@ -987,7 +1016,7 @@ export default function App() {
                 </tbody></table>
               )}
               
-                          {pondLine.length > 0 && <button className="danger-out" onClick={() => setPondLine([])}>Clear dam</button>}
+                          {pondLine.length > 0 && <button className="danger-out" onClick={() => setPondLine([])}>{pondType === 'ring' ? 'Clear reservoir' : 'Clear dam'}</button>}
                         </div>
                       )}
 
@@ -1009,7 +1038,7 @@ export default function App() {
                               <table className="kv"><tbody>
                                 <tr><th>Pipe</th><td className="mono">{U.dist(tileTotalLen)}</td></tr>
                                 <tr><th>Cost</th><td className="mono">{money(tileMoney.total)}</td></tr>
-                                <tr><th>Outlet</th><td className="mono">{U.sys === 'us' ? `${(tile.peakFlow * 35.3147).toFixed(2)} cfs` : `${(tile.peakFlow * 1000).toFixed(1)} L/s`}</td></tr>
+                                <tr><th>{tile.outlets && tile.outlets.length > 1 ? 'Outlets' : 'Outlet'}</th><td className="mono">{tile.outlets && tile.outlets.length > 1 ? `${tile.outlets.length}, biggest ` : ''}{U.sys === 'us' ? `${(tile.peakFlow * 35.3147).toFixed(2)} cfs` : `${(tile.peakFlow * 1000).toFixed(1)} L/s`}</td></tr>
                               </tbody></table>
                             </>
                           ) : <p className="small muted">{tilePattern === 'custom' ? 'Press Edit layout and draw the main from the top of the field to the outlet.' : 'No layout here yet.'}</p>}
@@ -1021,12 +1050,12 @@ export default function App() {
                               <label>Drainage coefficient <select value={tileDc} onChange={(e) => setTileDc(+e.target.value)}>{[[6.4, '1/4 in/day'], [9.5, '3/8 in/day'], [12.7, '1/2 in/day'], [19, '3/4 in/day'], [25.4, '1 in/day']].map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></label>
                               <label>Laterals <select value={tileLat} onChange={(e) => setTileLat(+e.target.value)}>{[3, 4, 5, 6].map((v) => <option key={v} value={v}>{v}"</option>)}</select></label>
                               <label>Install {currency}<input type="number" min={0} step={0.1} value={tileInstall} onChange={(e) => setTileInstall(Math.max(0, +e.target.value))} />/ft</label>
-                              {tile && <button onClick={() => save('p2-tile.geojson', tileGeoJson(tile, toLonLat), 'application/geo+json')}>Tile GeoJSON</button>}
+                              {tile && <button onClick={() => save(`${fileBase}-tile.geojson`, tileGeoJson(tile, toLonLat), 'application/geo+json')}>Tile GeoJSON</button>}
                             </div>
                           )}
                         </div>
                       )}
-                      <button className="danger-out" onClick={() => { setBoundary([]); setSectionLines([]); setMode('none'); }}>Clear area</button>
+                      <button className="danger-out" onClick={() => { setBoundary([]); setSectionLines([]); setMode('none'); setSurvey([]); setSurveyCmp(null); setMsg(''); }}>Clear area</button>
                     </div>
                   )}
                 </section>
@@ -1058,15 +1087,24 @@ export default function App() {
               ))}
               <div className="csx-foot">
                 <button className="link-plain" onClick={() => setHelp(!help)}>Help &amp; data sources <span className="info">i</span></button>
-                <span className="ver">v5.0 · What's new</span>
+                <button className="ver" aria-expanded={news} onClick={() => setNews(!news)}>v5.0 · What's new</button>
               </div>
+              {news && (
+                <ul className="small muted help news">
+                  <li><b>Optimised design.</b> Cut / Fill → Optimised: a custom surface that drains everywhere with far less dirt than a plane.</li>
+                  <li><b>Machine files.</b> LandXML, DXF and shapefiles of the design for Trimble, Topcon, Leica or CAD.</li>
+                  <li><b>Data quality.</b> How old and how good the lidar is, and what that does to the yardage.</li>
+                  <li><b>Before / after drainage PDF.</b> The same storm on today's ground and on the design.</li>
+                  <li><b>Faster lidar.</b> The map-wide lidar loads in bigger pieces and retries when the USGS server is busy.</li>
+                </ul>
+              )}
               {help && <p className="small muted help">Elevation: USGS 3DEP lidar (US), NRCan HRDEM (Canada), AWS Terrain Tiles elsewhere. Imagery: Esri World Imagery. County lines: US Census TIGERweb. Search: OpenStreetMap Nominatim. Soil: ISRIC SoilGrids. Planning estimates only; check with a survey before moving dirt. Click the map to pin a height, right-click to clear pins.</p>}
               {msg && <div className="note-msg" role="status">{msg} <button className="link" onClick={() => setMsg('')}>OK</button></div>}
             </div>
           </aside>
           {collapsed && <button className="csx-open" onClick={() => setCollapsed(false)}><span className="logo" aria-hidden>P2</span> ›</button>}
 
-          {closed && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : undefined} />}
+          {closed && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : multiBest && design ? `${design.n} sections, each its own plane` : undefined} />}
           {closed && !legendOpen && <button className="legend-open" onClick={() => setLegendOpen(true)}>Legend ‹</button>}
           {!closed && lidarOp > 0 && lidarLayerOn && <LegendCard layer="elevation" rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={null} ratio={ratio} fall={fallNow} interval={interval} sheds={0} onClose={() => setLidarOp(0)} />}
 
@@ -1089,7 +1127,7 @@ export default function App() {
                 <span className="small">{prof && profStats ? `Profile ${U.dist(profStats.length)} · overall grade ${profStats.grade.toFixed(3)}% · steepest ${profStats.steepest.toFixed(2)}% · ${U.elev(profStats.min)} to ${U.elev(profStats.max)}` : profileLine.length ? (prof && prof.length ? 'No lidar along this line. Turn on the lidar layer and zoom in so it loads, then try again.' : 'Reading lidar along the line…') : 'Tap the map to start the profile.'}</span>
                 <span className="row">
                   <button onClick={() => setMode('profile')}>Add points</button>
-                  <button disabled={!prof} onClick={() => prof && save('p2-profile.csv', ['distance_m,easting_m,northing_m,ground_m,design_m,cut_fill_m', ...prof.map((q) => [q.d.toFixed(2), q.x.toFixed(2), q.y.toFixed(2), q.ground.toFixed(3), Number.isNaN(q.design) ? '' : q.design.toFixed(3), Number.isNaN(q.design) ? '' : (q.ground - q.design).toFixed(3)].join(','))].join('\n'), 'text/csv')}>Save CSV</button>
+                  <button disabled={!prof} onClick={() => prof && save(`${fileBase}-profile.csv`, ['distance_m,easting_m,northing_m,ground_m,design_m,cut_fill_m', ...prof.map((q) => [q.d.toFixed(2), q.x.toFixed(2), q.y.toFixed(2), Number.isNaN(q.ground) ? '' : q.ground.toFixed(3), Number.isNaN(q.design) ? '' : q.design.toFixed(3), Number.isNaN(q.design) || Number.isNaN(q.ground) ? '' : (q.ground - q.design).toFixed(3)].join(','))].join('\n'), 'text/csv')}>Save CSV</button>
                   <button onClick={() => { setProfileLine([]); setMode('none'); }}>Close</button>
                 </span>
               </div>
