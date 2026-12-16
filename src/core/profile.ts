@@ -33,5 +33,28 @@ export function profileStats(p: ProfilePoint[], span = 10) {
   }
   let lo = Infinity, hi = -Infinity;
   for (const q of v) { lo = Math.min(lo, q.ground); hi = Math.max(hi, q.ground); }
-  return { length: last.d - first.d, grade: ((last.ground - first.ground) / (last.d - first.d)) * 100, steepest: steep * 100, min: lo, max: hi };
+  return {
+    length: last.d - first.d, grade: ((last.ground - first.ground) / (last.d - first.d)) * 100, steepest: steep * 100, min: lo, max: hi,
+    start: first.ground, end: last.ground,
+  };
+}
+
+/** Distance along the line at each of its points. */
+export function vertexDistances(line: Pt[]): number[] {
+  const out = [0];
+  for (let k = 1; k < line.length; k++) out.push(out[k - 1] + Math.hypot(line[k][0] - line[k - 1][0], line[k][1] - line[k - 1][1]));
+  return out;
+}
+
+/** Grade (percent) of the ground from each point of the line to the next, from the nearest readings to its ends. */
+export function legGrades(p: ProfilePoint[], verts: number[]): number[] {
+  const v = p.filter((q) => !Number.isNaN(q.ground));
+  const out: number[] = [];
+  for (let k = 1; k < verts.length; k++) {
+    const leg = v.filter((q) => q.d >= verts[k - 1] - 1e-6 && q.d <= verts[k] + 1e-6);
+    if (leg.length < 2) { out.push(NaN); continue; }
+    const a = leg[0], b = leg[leg.length - 1];
+    out.push(b.d > a.d ? ((b.ground - a.ground) / (b.d - a.d)) * 100 : NaN);
+  }
+  return out;
 }

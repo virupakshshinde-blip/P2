@@ -133,3 +133,33 @@ export function leveesKml(levees: Levee[], toLonLat: (p: Pt) => Pt): string {
   const pm = levees.map((l, n) => `<Placemark><name>Levee ${n + 1}</name><Style><LineStyle><color>ff1e90ff</color><width>3</width></LineStyle></Style><LineString><coordinates>${l.pts.map(toLonLat).map(([x, y]) => `${x.toFixed(7)},${y.toFixed(7)},0`).join(' ')}</coordinates></LineString></Placemark>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>P2 levees</name>\n${pm}\n</Document></kml>\n`;
 }
+
+/**
+ * Paddies a contour levee layout makes: pieces of the field between neighbouring levees (each holds water at one
+ * level), counted as connected areas of the same drop band on the smoothed ground. Bits under `minArea` m² are left out.
+ */
+export function paddies(g: Grid, surf: Float32Array, mask: Uint8Array, drop: number, minArea = 400): { count: number; avgArea: number } {
+  if (!(drop > 0)) return { count: 0, avgArea: 0 };
+  const s = smooth(Float32Array.from(surf, (v, k) => (mask[k] ? v : NaN)), g.w, g.h, Math.max(3, Math.round(8 / g.cell)));
+  const band = new Int32Array(s.length).fill(-1 << 30);
+  let total = 0;
+  for (let k = 0; k < s.length; k++) if (mask[k] && !Number.isNaN(s[k])) { band[k] = Math.floor(s[k] / drop); total++; }
+  const seen = new Uint8Array(s.length), min = minArea / (g.cell * g.cell);
+  let count = 0;
+  const stack: number[] = [];
+  for (let k0 = 0; k0 < s.length; k0++) {
+    if (seen[k0] || band[k0] === -1 << 30) continue;
+    seen[k0] = 1; stack.push(k0);
+    let n = 0;
+    while (stack.length) {
+      const k = stack.pop()!, i = k % g.w;
+      n++;
+      for (const nk of [i + 1 < g.w ? k + 1 : -1, i > 0 ? k - 1 : -1, k + g.w < s.length ? k + g.w : -1, k - g.w]) {
+        if (nk < 0 || seen[nk] || band[nk] !== band[k]) continue;
+        seen[nk] = 1; stack.push(nk);
+      }
+    }
+    if (n >= min) count++;
+  }
+  return { count, avgArea: count ? (total * g.cell * g.cell) / count : 0 };
+}

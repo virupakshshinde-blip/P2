@@ -233,3 +233,51 @@ export function applyEdits(z: Float32Array, w: number, h: number, edits: DrainEd
   }
   return out;
 }
+
+export interface Outlet {
+  /** Cell where the water leaves the field. */
+  i: number;
+  j: number;
+  /** Field area (m²) that runs straight to this outlet without stopping in a low spot first. */
+  area: number;
+  /** All field area (m²) that ends up here, counting low spots that fill and spill. */
+  total: number;
+}
+
+/**
+ * Where water leaves the field, and how much of the field drains to each place. Exits closer than `mergeM`
+ * are one outlet. Only outlets draining at least `minShare` of the field (and an acre) are kept, biggest first.
+ * Water that first runs into a low spot deeper than `minDepth` stands there and is not counted as drained.
+ */
+export function fieldOutlets(d: Drainage, mask: Uint8Array, w: number, h: number, cell: number, minDepth = 0.03, mergeM = 60, minShare = 0.02): Outlet[] {
+  const ca = cell * cell;
+  const order: number[] = [];
+  let fieldCells = 0;
+  for (let k = 0; k < mask.length; k++) if (mask[k]) { order.push(k); fieldCells++; }
+  // upstream cells always gather less than the cell below them, so this is a valid upstream-first order
+  order.sort((a, b) => d.accum[a] - d.accum[b]);
+  const dry = new Float64Array(mask.length), tot = new Float64Array(mask.length);
+  const exits: number[] = [];
+  for (const k of order) {
+    const wet = d.depth[k] > minDepth;
+    dry[k] += wet ? 0 : 1; tot[k] += 1;
+    if (wet) dry[k] = 0;
+    const dd = d.dir[k];
+    const i = k % w, j = (k - i) / w;
+    const nk = dd < 0 ? -1 : (j + DJ[dd]) * w + i + DI[dd];
+    if (nk < 0 || !mask[nk]) { exits.push(k); continue; }
+    tot[nk] += tot[k];
+    if (d.depth[nk] <= minDepth) dry[nk] += dry[k];
+  }
+  exits.sort((a, b) => tot[b] - tot[a]);
+  const groups: { i: number; j: number; area: number; total: number }[] = [];
+  const r2 = (mergeM / cell) ** 2;
+  for (const k of exits) {
+    const i = k % w, j = (k - i) / w;
+    const gp = groups.find((q) => (q.i - i) ** 2 + (q.j - j) ** 2 <= r2);
+    if (gp) { gp.area += dry[k] * ca; gp.total += tot[k] * ca; }
+    else groups.push({ i, j, area: dry[k] * ca, total: tot[k] * ca });
+  }
+  const min = Math.max(minShare * fieldCells * ca, 4046.86);
+  return groups.filter((q) => q.area >= min).sort((a, b) => b.area - a.area);
+}

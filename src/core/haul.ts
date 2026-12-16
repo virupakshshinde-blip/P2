@@ -1,4 +1,4 @@
-import { Grid, Pt, cellCenter } from './grid';
+import { Grid, Pt } from './grid';
 
 export interface Haul {
   cut: number; // m³ to dig
@@ -17,6 +17,10 @@ export interface Haul {
  */
 export function haulEstimate(g: Grid, mask: Uint8Array, surf: Float32Array, block = 20): Haul {
   const ca = g.cell * g.cell;
+  // keep to about 1,200 blocks: the pairing below grows with the square of the block count
+  let n = 0;
+  for (let k = 0; k < mask.length; k++) n += mask[k];
+  block = Math.max(block, Math.sqrt((n * ca) / 1200));
   const b = Math.max(1, Math.round(block / g.cell));
   const bw = Math.ceil(g.w / b), bh = Math.ceil(g.h / b);
   const cutB = new Float64Array(bw * bh), fillB = new Float64Array(bw * bh);
@@ -28,8 +32,7 @@ export function haulEstimate(g: Grid, mask: Uint8Array, surf: Float32Array, bloc
       if (!mask[k]) continue;
       const d = (g.z[k] - surf[k]) * ca;
       const kb = Math.floor(j / b) * bw + Math.floor(i / b);
-      const [x, y] = cellCenter(g, i, j);
-      sx[kb] += x; sy[kb] += y; sn[kb]++;
+      sx[kb] += g.x0 + (i + 0.5) * g.cell; sy[kb] += g.yTop - (j + 0.5) * g.cell; sn[kb]++;
       if (d > 0) { cut += d; cutB[kb] += d; } else { fill -= d; fillB[kb] -= d; }
     }
   let work = 0; // m³·m
@@ -43,13 +46,17 @@ export function haulEstimate(g: Grid, mask: Uint8Array, surf: Float32Array, bloc
     if (net[kb] > 0) src.push(kb); else if (net[kb] < 0) dst.push(kb);
   }
   const pos = (kb: number): Pt => [sx[kb] / sn[kb], sy[kb] / sn[kb]];
-  const pairs: [number, number, number][] = [];
-  for (const a of src) { const pa = pos(a); for (const c of dst) { const pc = pos(c); pairs.push([Math.hypot(pa[0] - pc[0], pa[1] - pc[1]), a, c]); } }
-  pairs.sort((p, q) => p[0] - q[0]);
-  for (const [d, a, c] of pairs) {
+  const np = src.length * dst.length;
+  const dist = new Float64Array(np), order = new Uint32Array(np);
+  let p = 0;
+  for (const a of src) { const pa = pos(a); for (const c of dst) { const pc = pos(c); dist[p] = Math.hypot(pa[0] - pc[0], pa[1] - pc[1]); order[p] = p; p++; } }
+  order.sort((u, v) => dist[u] - dist[v]);
+  const nd = dst.length;
+  for (let q = 0; q < np; q++) {
+    const o = order[q], a = src[Math.floor(o / nd)], c = dst[o % nd];
     const v = Math.min(net[a], -net[c]);
     if (v <= 0) continue;
-    work += v * d;
+    work += v * dist[o];
     net[a] -= v; net[c] += v;
   }
   return { cut, fill, distance: cut > 0 ? work / cut : 0, block: b * g.cell };

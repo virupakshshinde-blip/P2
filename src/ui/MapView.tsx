@@ -16,7 +16,17 @@ import { makeLidarLayer, repaint, lidarAt, LidarStyle } from './lidarLayer';
 // markers here are labels, not controls: keep them out of the Tab order and the screen-reader button list
 L.Marker.mergeOptions({ keyboard: false });
 
-export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile' | 'pond' | 'tile' | 'ditch' | 'dam' | 'culvert' | 'drain' | 'well';
+export type DrawMode = 'none' | 'boundary' | 'sections' | 'profile' | 'pond' | 'tile' | 'ditch' | 'dam' | 'culvert' | 'drain' | 'well'
+  | 'tmain' | 'tlat' | 'tnot' | 'tout' | 'terase';
+/** Tile edit tools: draw a main or lateral, keep tile out of an area, move the outlet, take a pipe out. */
+export type TileTool = 'tmain' | 'tlat' | 'tnot' | 'tout' | 'terase';
+const TILE_TOOLS: [TileTool, string, string][] = [
+  ['tmain', 'Main', 'Draw a main: tap points along it, double-click the last one'],
+  ['tlat', 'Lateral', 'Draw a lateral: tap points along it, double-click the last one'],
+  ['tout', 'Outlet', 'Tap the field edge where the tile should leave the field'],
+  ['tnot', 'No tile', 'Draw round an area to keep tile out of it, double-click to close'],
+  ['terase', 'Remove', 'Tap a pipe to take it out, with the pipe above it'],
+];
 export type Basemap = 'esri' | 'usgs' | 'none';
 
 const BASEMAPS: Record<Exclude<Basemap, 'none'>, { url: string; attribution: string; maxNative: number }> = {
@@ -40,6 +50,26 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   flowArea?: number;
   drainage: Drainage | null;
   showFlow: boolean;
+  /** Animate water running downhill over the field. */
+  flowAnim?: boolean;
+  /** Hours until each cell dries after a big rain, and the hour to show (layer 'wet'). */
+  dryT?: Float32Array | null;
+  wetHour?: number;
+  /** Tile edit toolbar on the map. */
+  tileEditing?: boolean;
+  onTileTool?: (t: DrawMode) => void;
+  onTileEdit?: (t: TileTool, pts: Pt[]) => void;
+  onTileUndo?: () => void;
+  tileUndoable?: boolean;
+  onTileDone?: () => void;
+  /** Little arrows along the tile, the way the water runs. */
+  tileArrows?: { pt: Pt; hdg: number }[];
+  /** Areas kept free of tile. */
+  tileNoTile?: Pt[][];
+  /** Big arrows down the design slope (cut/fill), with the grade. */
+  fallArrows?: { pt: Pt; hdg: number; label: string }[];
+  /** Where water leaves the field, with the area that drains there. */
+  outlets?: { pt: Pt; label: string }[];
   boundary: Pt[];
   sectionLines: Pt[][];
   /** Outline of each section (cell-unit segments), drawn over the overlay. */
@@ -64,6 +94,10 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   pondWater: Uint8Array | null;
   onPondLine: (l: Pt[]) => void;
   profileLine: Pt[];
+  /** Point on the profile under the pointer in the chart. */
+  profileHover?: Pt | null;
+  /** Drawing a profile adds to the end of the current one. */
+  profileAppend?: boolean;
   onProfileLine: (l: Pt[]) => void;
   tileMain: Pt[];
   tileRuns: { kind: 'main' | 'lateral'; pts: Pt[]; sizeIn: number }[];
@@ -114,9 +148,10 @@ export function MapView(p: MapViewProps) {
     else if (q.mode === 'profile') q.onProfileLine(d);
     else if (q.mode === 'pond') q.onPondLine(d);
     else if (q.mode === 'tile') q.onTileMain(d);
+    else if (q.mode === 'tmain' || q.mode === 'tlat' || q.mode === 'tnot') q.onTileEdit?.(q.mode, d);
     else if (q.mode === 'ditch' || q.mode === 'dam' || q.mode === 'culvert') q.onEditLine(q.mode, d);
   };
-  const LINE_MODES: DrawMode[] = ['sections', 'profile', 'pond', 'tile', 'ditch', 'dam', 'culvert'];
+  const LINE_MODES: DrawMode[] = ['sections', 'profile', 'pond', 'tile', 'ditch', 'dam', 'culvert', 'tmain', 'tlat', 'tnot'];
   const fmtElev = (zm: number) => `${(zm * 3.280839895).toFixed(2)} ft (${zm.toFixed(2)} m)`;
   const heightAt = (ll: L.LatLng) => {
     const q = live.current, [x, y] = toUtm(ll);
@@ -130,7 +165,7 @@ export function MapView(p: MapViewProps) {
 
   // pixel colours for the whole grid, rebuilt when the layer or data change
   const img = useMemo(() => {
-    const im = renderImage({ g: p.g, layer: p.layer, shade: p.shade, mask: p.mask, zmin: p.zmin, zmax: p.zmax, cutfill: p.cutfill, cfRange: p.cfRange, depth: p.depth, slope: p.slope, basins: p.basins });
+    const im = renderImage({ g: p.g, layer: p.layer, shade: p.shade, mask: p.mask, zmin: p.zmin, zmax: p.zmax, cutfill: p.cutfill, cfRange: p.cfRange, depth: p.depth, slope: p.slope, basins: p.basins, dryT: p.dryT, wetHour: p.wetHour });
     // with no field drawn there is nothing of ours to show: the map-wide lidar layer covers the view
     if (!p.mask) im.data.fill(0);
     // on the map, let the imagery show outside the field
@@ -139,7 +174,7 @@ export function MapView(p: MapViewProps) {
       for (let k = 0; k < p.mask.length; k++) if (!p.mask[k]) im.data[k * 4 + 3] = Math.min(im.data[k * 4 + 3], a);
     }
     return im;
-  }, [p.g, p.layer, p.shade, p.mask, p.zmin, p.zmax, p.cutfill, p.cfRange, p.depth, p.slope, p.basins]);
+  }, [p.g, p.layer, p.shade, p.mask, p.zmin, p.zmax, p.cutfill, p.cfRange, p.depth, p.slope, p.basins, p.dryT, p.wetHour]);
   // flow segments in cell units, only for well-drained channels
   const flowSegs = useMemo(() => {
     const d = p.drainage, g = p.g;
@@ -149,7 +184,8 @@ export function MapView(p: MapViewProps) {
     for (let j = 0; j < g.h; j++)
       for (let i = 0; i < g.w; i++) {
         const k = j * g.w + i;
-        if (d.accum[k] < thr || d.dir[k] < 0 || (p.mask && !p.mask[k])) continue;
+        // no lines across standing water: it pools there rather than running through
+        if (d.accum[k] < thr || d.dir[k] < 0 || (p.mask && !p.mask[k]) || d.depth[k] > 0.03) continue;
         out.push({ i, j, d: d.dir[k], w: Math.min(4, 0.8 + Math.log10(d.accum[k] / thr) * 1.6) });
       }
     return out;
@@ -178,6 +214,9 @@ export function MapView(p: MapViewProps) {
     vectors.current = L.layerGroup().addTo(m);
     stakeLayer.current = L.layerGroup().addTo(m);
     map.current = m;
+    // the map shrinks when the profile strip opens: keep Leaflet's size in step
+    const ro = new ResizeObserver(() => m.invalidateSize({ pan: false }));
+    ro.observe(el.current!);
     m.on('moveend', () => setMoves((v) => v + 1));
     let idle = 0, seq = 0;
     m.on('mousemove', (e: L.LeafletMouseEvent) => {
@@ -199,6 +238,7 @@ export function MapView(p: MapViewProps) {
       if (q.mode === 'boundary') { if (!same(q.boundary[q.boundary.length - 1])) q.onBoundary([...q.boundary, pt]); }
       else if (LINE_MODES.includes(q.mode)) setDraft((d) => (same(d[d.length - 1]) ? d : [...d, pt]));
       else if (q.mode === 'drain' || q.mode === 'well') q.onEditLine(q.mode, [pt]);
+      else if (q.mode === 'tout' || q.mode === 'terase') q.onTileEdit?.(q.mode, [pt]);
       else if (q.mode === 'none') {
         const { lat, lng } = e.latlng, v = heightAt(e.latlng);
         const add = (z: number) => setPins((ps) => [...ps.slice(-9), { lat, lon: lng, z }]);
@@ -213,7 +253,7 @@ export function MapView(p: MapViewProps) {
       if (!LINE_MODES.includes(q.mode)) return;
       setDraft((d) => { if (d.length >= 2) finishLine(d); return []; });
     });
-    return () => { m.remove(); map.current = null; };
+    return () => { ro.disconnect(); m.remove(); map.current = null; };
   }, []);
 
   // basemap
@@ -279,13 +319,22 @@ export function MapView(p: MapViewProps) {
   // analysis overlay as a tile layer: each tile maps its pixels to UTM with an affine fit
   useEffect(() => {
     const m = map.current!;
+    imgRef.current = img;
+    const key = [p.g, p.segs, p.segsDesign, p.sectionEdges, flowSegs, p.pondWater, p.layer];
+    const prev = overlayKey.current;
+    // rain playback only changes the picture: repaint the tiles in place so the map never blinks
+    if (overlay.current && p.layer === 'wet' && prev && prev.length === key.length && prev.every((v, k) => v === key[k])) {
+      const tiles = (overlay.current as unknown as { _tiles: Record<string, { el: HTMLCanvasElement; coords: L.Coords }> })._tiles;
+      for (const t of Object.values(tiles)) paintRef.current?.(t.el, t.coords);
+      return;
+    }
+    overlayKey.current = key;
     overlay.current?.remove();
-    const g = p.g, segs = p.segs, segs2 = p.segsDesign ?? [], cfMode = p.layer === 'cutfill', edges = p.sectionEdges, data = img.data, pw = p.pondWater;
-    const Layer = L.GridLayer.extend({
-      createTile(coords: L.Coords) {
-        const c = document.createElement('canvas');
-        c.width = 256; c.height = 256;
+    const g = p.g, segs = p.segs, segs2 = p.segsDesign ?? [], cfMode = p.layer === 'cutfill', edges = p.sectionEdges, pw = p.pondWater;
+    const paint = (c: HTMLCanvasElement, coords: L.Coords) => {
+        const data = imgRef.current.data;
         const ctx = c.getContext('2d')!;
+        ctx.clearRect(0, 0, 256, 256);
         const nwP = coords.scaleBy(L.point(256, 256));
         const ll = (dx: number, dy: number) => m.unproject(nwP.add(L.point(dx, dy)), coords.z);
         const a = toUtm(ll(0, 0)), b = toUtm(ll(256, 0)), d = toUtm(ll(0, 256));
@@ -343,7 +392,7 @@ export function MapView(p: MapViewProps) {
         if (edges.length) drawSegs(edges, 'rgba(255,255,255,0.95)', 2.2);
         const fl = flowSegsRef.current;
         if (fl.length && pxPerCell > 0.2) {
-          ctx.strokeStyle = 'rgba(16,86,190,0.9)'; ctx.lineCap = 'round';
+          ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineCap = 'round';
           for (const f of fl) {
             const q1 = toPx(f.i, f.j);
             if (!inTile(q1)) continue;
@@ -352,6 +401,13 @@ export function MapView(p: MapViewProps) {
           }
         }
         return c;
+    };
+    paintRef.current = paint;
+    const Layer = L.GridLayer.extend({
+      createTile(coords: L.Coords) {
+        const c = document.createElement('canvas');
+        c.width = 256; c.height = 256;
+        return paint(c, coords);
       },
     });
     const layer = new (Layer as unknown as new (o: L.GridLayerOptions) => L.GridLayer)({ opacity: p.opacity, maxZoom: 21, zIndex: 300 });
@@ -359,6 +415,9 @@ export function MapView(p: MapViewProps) {
     overlay.current = layer;
   }, [img, p.segs, p.segsDesign, p.sectionEdges, flowSegs, p.pondWater]);
   const flowSegsRef = useRef(flowSegs);
+  const imgRef = useRef(img);
+  const overlayKey = useRef<unknown[] | null>(null);
+  const paintRef = useRef<((c: HTMLCanvasElement, coords: L.Coords) => HTMLCanvasElement) | null>(null);
   flowSegsRef.current = flowSegs;
 
   useEffect(() => { overlay.current?.setOpacity(p.opacity); }, [p.opacity]);
@@ -389,7 +448,7 @@ export function MapView(p: MapViewProps) {
           mk.on('contextmenu', () => live.current.onBoundary(live.current.boundary.filter((_, k) => k !== n)));
         });
     }
-    for (const l of p.levees) L.polyline(l.pts.map(toLL), { color: '#ff8c1a', weight: 2.5, interactive: false }).addTo(v);
+    for (const l of p.levees) L.polyline(l.pts.map(toLL), { color: '#ffffff', weight: 2, opacity: 0.95, interactive: false }).addTo(v);
     for (const line of p.sectionLines) L.polyline(line.map(toLL), { color: '#ffcf33', weight: 3, interactive: false }).addTo(v);
     if (p.pondLine.length >= 2) {
       const pts = p.pondLine.map(toLL);
@@ -400,11 +459,12 @@ export function MapView(p: MapViewProps) {
       for (const r of p.tileRuns)
         if (r.kind === 'main') L.polyline(r.pts.map(toLL), { color: TILE_COLOURS[r.sizeIn] ?? '#ff3df0', weight: 3 + Math.min(5, r.sizeIn / 4), interactive: false }).bindTooltip(`${r.sizeIn}" main`).addTo(v);
     } else if (p.tileMain.length >= 2) L.polyline(p.tileMain.map(toLL), { color: '#1a6dff', weight: 4, interactive: false }).addTo(v);
-    p.tileOutlets.forEach((o, n) => L.marker(toLL(o), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: p.tileOutlets.length > 1 ? `Out ${n + 1}` : 'Out', iconSize: [p.tileOutlets.length > 1 ? 38 : 28, 16] }) }).addTo(v));
+    for (const z of p.tileNoTile ?? []) L.polygon(z.map(toLL), { color: '#ff5a4f', weight: 2, dashArray: '5 4', fillColor: '#ff5a4f', fillOpacity: 0.12, interactive: false }).addTo(v);
+    for (const a of p.tileArrows ?? []) L.marker(toLL(a.pt), { interactive: false, icon: L.divIcon({ className: 'tile-arrow', iconSize: [0, 0], html: `<svg width="14" height="14" viewBox="-7 -7 14 14" style="transform:rotate(${a.hdg}deg)"><path d="M0,-5 L4.5,3.5 L0,1.5 L-4.5,3.5 Z" fill="#fff" stroke="#141817" stroke-width="1"/></svg>` }) }).addTo(v);
+    p.tileOutlets.forEach((o, n) => L.marker(toLL(o), { interactive: false, icon: L.divIcon({ className: 'outlet-pin', iconSize: [0, 0], html: `<i></i><span>${p.tileOutlets.length > 1 ? `Outlet ${n + 1}` : 'Outlet'}</span>` }) }).addTo(v));
     if (p.profileLine.length >= 2) {
-      L.polyline(p.profileLine.map(toLL), { color: '#00e0ff', weight: 3, interactive: false }).addTo(v);
-      L.marker(toLL(p.profileLine[0]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'A', iconSize: [16, 16] }) }).addTo(v);
-      L.marker(toLL(p.profileLine[p.profileLine.length - 1]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: 'B', iconSize: [16, 16] }) }).addTo(v);
+      L.polyline(p.profileLine.map(toLL), { color: '#ffffff', weight: 2.5, opacity: 0.95, dashArray: '7 5', interactive: false }).addTo(v);
+      p.profileLine.forEach((q, n) => L.marker(toLL(q), { interactive: false, icon: L.divIcon({ className: 'pnum', html: String(n + 1), iconSize: [18, 18] }) }).addTo(v));
     }
     for (const e of p.edits) {
       if (e.pts.length === 1) L.circleMarker(toLL(e.pts[0]), { radius: 6, color: '#fff', weight: 2, fillColor: EDIT_COLOURS[e.kind], fillOpacity: 1, interactive: false }).addTo(v);
@@ -417,12 +477,87 @@ export function MapView(p: MapViewProps) {
       draft.forEach((q, n) => L.marker(toLL(q), { interactive: false, icon: L.divIcon({ className: 'vnum', html: String(n + 1), iconSize: [18, 18] }) }).addTo(v));
     }
     for (const q of p.surveyPts) L.circleMarker(toLL(q), { radius: 3, color: '#14161a', weight: 1, fillColor: '#ffcf33', fillOpacity: 1, interactive: false }).addTo(v);
-    if (p.showFlow)
+    for (const a of p.fallArrows ?? [])
+      L.marker(toLL(a.pt), { interactive: false, icon: L.divIcon({ className: 'fall-arrow', iconSize: [0, 0], html: `<svg width="44" height="44" viewBox="-22 -22 44 44" style="transform:rotate(${a.hdg}deg)"><path d="M0,-19 L9,-5 L3,-5 L3,17 L-3,17 L-3,-5 L-9,-5 Z" fill="#fff" stroke="#141817" stroke-width="2" stroke-linejoin="round"/></svg><span>${a.label}</span>` }) }).addTo(v);
+    for (const o of p.outlets ?? []) L.marker(toLL(o.pt), { interactive: false, icon: L.divIcon({ className: 'outlet-tag', html: `<i></i>${o.label}`, iconSize: [0, 0] }) }).addTo(v);
+    if (p.showFlow && p.flowAnim)
       p.ponds.forEach((pd, n) => {
         const x = p.g.x0 + (pd.ci + 0.5) * p.g.cell, y = p.g.yTop - (pd.cj + 0.5) * p.g.cell;
         L.marker(toLL([x, y]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: `P${n + 1}`, iconSize: [26, 16] }) }).addTo(v);
       });
-  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing, p.tileMain, p.tileRuns, p.tileOutlets, p.edits, p.well, pins, p.units]);
+  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing, p.tileMain, p.tileRuns, p.tileOutlets, p.edits, p.well, pins, p.units, p.outlets, p.flowAnim, p.fallArrows, p.tileArrows, p.tileNoTile]);
+
+  // "Flow": specks of water running down the flow directions, gathering in channels and stopping in low spots
+  useEffect(() => {
+    const m = map.current, d = p.drainage, mask = p.mask, g = p.g;
+    if (!m || !p.flowAnim || !d || !mask) return;
+    const host = m.getContainer();
+    const cv = document.createElement('canvas');
+    cv.className = 'flow-anim';
+    host.appendChild(cv);
+    const ctx = cv.getContext('2d')!;
+    const seeds: number[] = [];
+    for (let k = 0; k < mask.length; k++) if (mask[k]) seeds.push(k);
+    if (!seeds.length) { cv.remove(); return; }
+    const N = Math.round(Math.min(5000, Math.max(900, seeds.length / 40)));
+    const fi = new Float32Array(N), fj = new Float32Array(N), age = new Uint16Array(N), life = new Uint16Array(N);
+    const spawn = (n: number) => { const k = seeds[(Math.random() * seeds.length) | 0]; fi[n] = (k % g.w) + Math.random() - 0.5; fj[n] = Math.floor(k / g.w) + Math.random() - 0.5; age[n] = 0; life[n] = 80 + ((Math.random() * 160) | 0); };
+    for (let n = 0; n < N; n++) { spawn(n); age[n] = (Math.random() * life[n]) | 0; }
+    // grid cell -> screen pixel, as an affine map from three corners (fine over one field)
+    let A = [0, 0, 0, 0, 0, 0], dpr = 1;
+    const setup = () => {
+      dpr = window.devicePixelRatio || 1;
+      const sz = m.getSize();
+      cv.width = sz.x * dpr; cv.height = sz.y * dpr; cv.style.width = `${sz.x}px`; cv.style.height = `${sz.y}px`;
+      const px = (i: number, j: number) => m.latLngToContainerPoint(toLL([g.x0 + (i + 0.5) * g.cell, g.yTop - (j + 0.5) * g.cell]));
+      const o = px(0, 0), a = px(g.w, 0), b = px(0, g.h);
+      A = [o.x, (a.x - o.x) / g.w, (b.x - o.x) / g.h, o.y, (a.y - o.y) / g.w, (b.y - o.y) / g.h];
+      ctx.clearRect(0, 0, cv.width, cv.height);
+    };
+    setup();
+    let hidden = false;
+    const onZs = () => { hidden = true; cv.style.opacity = '0'; };
+    const onMe = () => { setup(); hidden = false; cv.style.opacity = '1'; };
+    m.on('zoomstart movestart', onZs); m.on('moveend zoomend resize', onMe);
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      if (hidden) return;
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(0,0,0,0.13)';
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = 'rgba(235,248,255,0.85)';
+      ctx.lineWidth = 1.4 * dpr; ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let n = 0; n < N; n++) {
+        const i = Math.round(fi[n]), j = Math.round(fj[n]), k = j * g.w + i;
+        if (++age[n] > life[n] || i < 0 || j < 0 || i >= g.w || j >= g.h || !mask[k]) { spawn(n); continue; }
+        const dd = d.dir[k];
+        if (dd < 0 || d.depth[k] > 0.03) { if (Math.random() < 0.05) spawn(n); continue; } // standing water: the speck stays
+        const ti = i + DI[dd], tj = j + DJ[dd];
+        const sp = 0.18 + 0.35 * Math.min(1, Math.log10(d.accum[k] + 1) / 3);
+        const vx = ti - fi[n], vy = tj - fj[n], L0 = Math.hypot(vx, vy) || 1;
+        const x0 = fi[n], y0 = fj[n];
+        fi[n] += (vx / L0) * sp; fj[n] += (vy / L0) * sp;
+        ctx.moveTo((A[0] + A[1] * x0 + A[2] * y0) * dpr, (A[3] + A[4] * x0 + A[5] * y0) * dpr);
+        ctx.lineTo((A[0] + A[1] * fi[n] + A[2] * fj[n]) * dpr, (A[3] + A[4] * fi[n] + A[5] * fj[n]) * dpr);
+      }
+      ctx.stroke();
+    };
+    raf = requestAnimationFrame(tick);
+    return () => { cancelAnimationFrame(raf); m.off('zoomstart movestart', onZs); m.off('moveend zoomend resize', onMe); cv.remove(); };
+  }, [p.flowAnim, p.drainage, p.mask, p.g, p.zone]);
+
+  // where the pointer is on the profile chart, shown on the map
+  const hoverDot = useRef<L.CircleMarker | null>(null);
+  useEffect(() => {
+    const m = map.current; if (!m) return;
+    if (!p.profileHover) { hoverDot.current?.remove(); hoverDot.current = null; return; }
+    const ll = toLL(p.profileHover);
+    if (!hoverDot.current) hoverDot.current = L.circleMarker(ll, { radius: 6, color: '#141817', weight: 2, fillColor: '#ffffff', fillOpacity: 1, interactive: false }).addTo(m);
+    else hoverDot.current.setLatLng(ll);
+  }, [p.profileHover, p.zone]);
 
   // stake labels, only when there is room to read them
   useEffect(() => {
@@ -445,7 +580,8 @@ export function MapView(p: MapViewProps) {
     }
   }, [p.stakes, p.showStakes, moves, p.stakeSpacing, p.units, p.zone]);
 
-  useEffect(() => { setDraft([]); }, [p.mode]);
+  // "Add points" on a profile carries on from its last point
+  useEffect(() => { setDraft(p.mode === 'profile' && p.profileAppend && p.profileLine.length >= 2 ? [p.profileLine[p.profileLine.length - 1]] : []); }, [p.mode]);
   useEffect(() => { el.current?.classList.toggle('drawing', p.mode !== 'none'); }, [p.mode]);
 
   return (
@@ -460,7 +596,17 @@ export function MapView(p: MapViewProps) {
           <button className="primary" disabled={p.boundary.length < 3} onClick={p.onFinishBoundary}>Done</button>
         </div>
       )}
-      {(LINE_MODES.includes(p.mode) || p.mode === 'drain' || p.mode === 'well') && (
+      {p.tileEditing && (
+        <div className="tile-bar">
+          <div className="tools">{TILE_TOOLS.map(([m, label]) => <button key={m} className={p.mode === m ? 'on' : ''} aria-pressed={p.mode === m} onClick={() => { setDraft([]); p.onTileTool?.(p.mode === m ? 'none' : m); }}>{label}</button>)}</div>
+          <div className="row">
+            <span>{TILE_TOOLS.find((t) => t[0] === p.mode)?.[2] ?? 'Tap a pipe tool, then the map. The layout updates as you go.'}{draft.length ? ` · ${draft.length} point${draft.length > 1 ? 's' : ''}` : ''}</span>
+            <button aria-label="Undo" title="Undo" disabled={!draft.length && !p.tileUndoable} onClick={() => (draft.length ? setDraft((d) => d.slice(0, -1)) : p.onTileUndo?.())}>↶</button>
+            <button className="primary" onClick={() => { if (draft.length >= 2) finishLine(draft); setDraft([]); p.onTileDone?.(); }}>Done</button>
+          </div>
+        </div>
+      )}
+      {!p.tileEditing && (LINE_MODES.includes(p.mode) || p.mode === 'drain' || p.mode === 'well') && (
         <div className="draw-hint">
           <span>{p.mode === 'drain' ? 'Tap where water leaves the field (a drain or inlet)' : p.mode === 'well' ? 'Tap where the well is' : draft.length === 0 ? `Tap the map to place point 1${p.mode === 'pond' ? (p.pondRing ? ' of the reservoir' : ' of the dam') : p.mode === 'tile' ? ' of the main (top end first)' : p.mode === 'ditch' ? ' of the ditch' : p.mode === 'dam' ? ' of the dam' : p.mode === 'culvert' ? ' of the culvert' : p.mode === 'sections' ? ' of the split line (draw it right across the field)' : ''}` : `${draft.length} point${draft.length > 1 ? 's' : ''} · double-click or Done to finish`}</span>
           <button disabled={!draft.length} onClick={() => setDraft((d) => d.slice(0, -1))}>Undo</button>

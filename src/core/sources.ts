@@ -5,7 +5,7 @@ import proj4 from 'proj4';
 import { fromUrl } from 'geotiff';
 import type { Grid } from './grid';
 import type { LidarInfo } from './lidarDate';
-import { fetchThreeDep, THREEDEP_URL } from './threedep';
+import { fetchThreeDep, fetchWithTimeout, THREEDEP_URL } from './threedep';
 import { fetchLidarInfo } from './lidarDate';
 import { utmToLonLat } from './utm';
 
@@ -15,6 +15,8 @@ export interface Loaded {
   grid: Grid;
   source: SourceId;
   info: LidarInfo | null;
+  /** Why the better sources were skipped, when a fallback was used. */
+  skipped: string[];
 }
 
 /** Rough bounding boxes, used only to decide which service to try first. */
@@ -118,7 +120,7 @@ const lonToX = (lon: number, z: number) => ((lon + 180) / 360) * 2 ** z * 256;
 const latToY = (lat: number, z: number) => { const s = Math.sin((lat * Math.PI) / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 2 ** z * 256; };
 
 async function tilePixels(z: number, x: number, y: number): Promise<Uint8ClampedArray> {
-  const r = await fetch(`${TERRARIUM}/${z}/${x}/${y}.png`);
+  const r = await fetchWithTimeout(`${TERRARIUM}/${z}/${x}/${y}.png`, 20_000);
   if (!r.ok) throw new Error(`terrain tile HTTP ${r.status}`);
   const bmp = await createImageBitmap(await r.blob());
   const cv = new OffscreenCanvas(256, 256), cx = cv.getContext('2d')!;
@@ -152,26 +154,32 @@ export async function fetchGlobal(x0: number, y0: number, x1: number, y1: number
 }
 
 /** Try each service in turn for the box; return the first that covers the field. */
-export async function loadElevation(lon: number, lat: number, x0: number, y0: number, x1: number, y1: number, zone: number, epsg: number, cell: number, onTry?: (s: SourceId) => void): Promise<Loaded> {
+export async function loadElevation(
+  lon: number, lat: number, x0: number, y0: number, x1: number, y1: number, zone: number, epsg: number, cell: number,
+  onTry?: (s: SourceId) => void, onProgress?: (s: SourceId, done: number, total: number) => void, only?: SourceId[],
+): Promise<Loaded> {
   const north = lat >= 0;
   const errs: string[] = [];
-  for (const s of sourceOrder(lon, lat)) {
+  for (const s of sourceOrder(lon, lat).filter((x) => !only || only.includes(x))) {
     onTry?.(s);
     try {
       if (s === '3dep') {
-        const [grid, info] = await Promise.all([fetchThreeDep(x0, y0, x1, y1, epsg, cell), fetchLidarInfo(lon, lat).catch(() => null)]);
-        if (coverage(grid) < 0.5) throw new Error('no 3DEP data here');
-        return { grid, source: s, info };
+        const [grid, info] = await Promise.all([
+          fetchThreeDep(x0, y0, x1, y1, epsg, cell, { onProgress: (d, t) => onProgress?.(s, d, t) }),
+          fetchLidarInfo(lon, lat).catch(() => null),
+        ]);
+        if (coverage(grid) < 0.5) throw new Error('no 3DEP lidar covers this field');
+        return { grid, source: s, info, skipped: errs };
       }
       if (s === 'hrdem') {
         const grid = await fetchHrdem(x0, y0, x1, y1, zone, north, cell);
-        return { grid, source: s, info: { project: 'NRCan HRDEM Mosaic, 1 m lidar DTM', collectStart: '', collectEnd: '', quality: 'HRDEM', source: 'Natural Resources Canada' } };
+        return { grid, source: s, info: { project: 'NRCan HRDEM Mosaic, 1 m lidar DTM', collectStart: '', collectEnd: '', quality: 'HRDEM', source: 'Natural Resources Canada' }, skipped: errs };
       }
       const gcell = Math.max(cell, 5);
       const grid = await fetchGlobal(x0, y0, x1, y1, zone, north, gcell);
-      return { grid, source: s, info: { project: 'AWS Terrain Tiles (SRTM, EU-DEM, national DEMs), about 30 m', collectStart: '', collectEnd: '', quality: 'Global DEM', source: 'Mapzen / AWS Open Data' } };
+      return { grid, source: s, info: { project: 'AWS Terrain Tiles (SRTM, EU-DEM, national DEMs), about 30 m', collectStart: '', collectEnd: '', quality: 'Global DEM', source: 'Mapzen / AWS Open Data' }, skipped: errs };
     } catch (e) {
-      errs.push(`${s}: ${(e as Error).message}`);
+      errs.push(`${SOURCE_LABEL[s]}: ${(e as Error).message}`);
     }
   }
   throw new Error(errs.join('; '));
