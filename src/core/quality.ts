@@ -7,7 +7,7 @@ export interface QualityItem { label: string; value: string; level: Level; note?
 export interface Quality { rating: 'Good' | 'Fair' | 'Poor'; items: QualityItem[]; advice: string }
 
 export interface QualityInput {
-  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey';
+  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey' | 'upload';
   lidar: LidarInfo | null;
   inUs: boolean; // field centre inside 3DEP coverage
   cell: number; // m
@@ -23,14 +23,14 @@ export interface QualityInput {
 export function dataQuality(q: QualityInput): Quality {
   const items: QualityItem[] = [];
   const src = {
-    sample: 'USGS 3DEP lidar (built-in sample)', '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)',
+    sample: 'USGS 3DEP lidar (built-in sample)', '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', upload: 'Your own elevation file',
     global: 'Worldwide terrain, not lidar', survey: 'Your survey points',
   }[q.source];
   const fellBack = q.source === 'global' && q.inUs;
   items.push({
     label: 'Source', value: src, level: q.source === 'global' ? 'bad' : 'ok',
     note: fellBack ? 'The USGS lidar server did not answer, so P2 used rough terrain instead. Draw the field again later to get lidar.'
-      : q.source === 'global' ? 'No public lidar here. Heights are good to a few metres: fine to look at, not to price dirt.' : undefined,
+      : q.source === 'global' ? 'No public lidar here. Heights are good to a few metres: fine to look at, not to price dirt. Load a drone or survey DEM (Survey points panel) for real numbers.' : undefined,
   });
 
   if (q.source === '3dep' || q.source === 'sample') {
@@ -45,11 +45,13 @@ export function dataQuality(q: QualityInput): Quality {
       note: ql === 'Unknown' || ql === 'QL 3' ? 'Lower-grade lidar: small cuts and fills are within its error.' : undefined });
   } else if (q.source === 'hrdem') {
     items.push({ label: 'Flown', value: 'varies by project (not read here)', level: 'warn', note: 'Check the CanElevation index for the flight year.' });
+  } else if (q.source === 'upload') {
+    items.push({ label: 'Accuracy class', value: 'depends on the file', level: 'ok', note: 'A drone DEM with ground control is usually about ±5 cm; a satellite DEM is metres.' });
   } else if (q.source === 'survey') {
     items.push({ label: 'Accuracy class', value: `survey · ±${q.fmtDepth(q.rmse)}`, level: 'ok' });
   }
 
-  items.push({ label: 'Grid', value: `${q.cell} m cells`, level: q.cell <= 3 ? 'ok' : q.cell <= 10 ? 'warn' : 'bad',
+  items.push({ label: 'Grid', value: `${+q.cell.toFixed(2)} m cells`, level: q.cell <= 3 ? 'ok' : q.cell <= 10 ? 'warn' : 'bad',
     note: q.cell > 3 ? 'Coarse cells smooth out small rises and dips; volumes are less exact.' : undefined });
 
   const gap = q.gapShare * 100;

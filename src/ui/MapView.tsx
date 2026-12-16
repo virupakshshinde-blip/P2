@@ -53,6 +53,8 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   /** Animate water running downhill over the field. */
   flowAnim?: boolean;
   /** Hours until each cell dries after a big rain, and the hour to show (layer 'wet'). */
+  /** live phone position for stake-out: lat, lon, accuracy in metres */
+  gps?: { lat: number; lon: number; acc: number } | null;
   dryT?: Float32Array | null;
   wetHour?: number;
   /** Tile edit toolbar on the map. */
@@ -558,6 +560,24 @@ export function MapView(p: MapViewProps) {
     if (!hoverDot.current) hoverDot.current = L.circleMarker(ll, { radius: 6, color: '#141817', weight: 2, fillColor: '#ffffff', fillOpacity: 1, interactive: false }).addTo(m);
     else hoverDot.current.setLatLng(ll);
   }, [p.profileHover, p.zone]);
+
+  // stake-out: where the phone is, with its accuracy circle; the map follows
+  const gpsDot = useRef<{ dot: L.CircleMarker; ring: L.Circle } | null>(null);
+  useEffect(() => {
+    const m = map.current; if (!m) return;
+    if (!p.gps) { gpsDot.current?.dot.remove(); gpsDot.current?.ring.remove(); gpsDot.current = null; return; }
+    const ll = L.latLng(p.gps.lat, p.gps.lon);
+    if (!gpsDot.current) {
+      gpsDot.current = {
+        ring: L.circle(ll, { radius: p.gps.acc, color: '#3b82f6', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(m),
+        dot: L.circleMarker(ll, { radius: 8, color: '#ffffff', weight: 3, fillColor: '#2563eb', fillOpacity: 1, interactive: false }).addTo(m),
+      };
+      m.setView(ll, Math.max(m.getZoom(), 18));
+    } else {
+      gpsDot.current.dot.setLatLng(ll); gpsDot.current.ring.setLatLng(ll).setRadius(p.gps.acc);
+      if (!m.getBounds().pad(-0.25).contains(ll)) m.panTo(ll);
+    }
+  }, [p.gps]);
 
   // stake labels, only when there is room to read them
   useEffect(() => {
