@@ -77,11 +77,16 @@ export function ringsFromKml(text: string): LonLat[][] {
 
 export async function ringsFromFile(f: File): Promise<LonLat[][]> {
   const name = f.name.toLowerCase();
+  let rings: LonLat[][];
   if (name.endsWith('.zip')) {
     const shp = (await import('shpjs')).default as (b: ArrayBuffer) => Promise<unknown>;
-    return ringsFromGeoJson(await shp(await f.arrayBuffer()));
+    rings = ringsFromGeoJson(await shp(await f.arrayBuffer()));
+  } else {
+    const text = await f.text();
+    rings = name.endsWith('.kml') || text.trimStart().startsWith('<') ? ringsFromKml(text) : ringsFromGeoJson(JSON.parse(text));
   }
-  const text = await f.text();
-  if (name.endsWith('.kml') || text.trimStart().startsWith('<')) return ringsFromKml(text);
-  return ringsFromGeoJson(JSON.parse(text));
+  // metres read as degrees put the field off the globe: say so rather than load nonsense
+  if (rings.some((r) => r.some(([lon, lat]) => !(Math.abs(lon) <= 180 && Math.abs(lat) <= 90))))
+    throw new Error(name.endsWith('.zip') ? 'the shapefile is not in latitude/longitude and has no .prj file; add the .prj to the zip' : 'the coordinates are not latitude/longitude (WGS 84)');
+  return rings;
 }

@@ -102,3 +102,42 @@ describe('data quality', () => {
     expect(q.rating).toBe('Fair');
   });
 });
+
+import { ringsFromFile } from '../src/core/project';
+import { pdfSafe } from '../src/core/report';
+import { targetedLayout } from '../src/core/tile';
+import { DI, DJ } from '../src/core/drainage';
+
+describe('repair pass', () => {
+  it('writes a .prj for NAD83 UTM, so the sample field round-trips through its own shapefile', async () => {
+    expect(utmPrj(26915)).toContain('North_American_1983');
+    expect(utmPrj(26915)).toContain('Central_Meridian",-93.0');
+    expect(utmPrj(25832)).toContain('ETRS_1989');
+    const g = makeGrid(60, 60, (x, y) => 50 + 0.001 * x + 0.002 * y, 2);
+    const boundary: [number, number][] = [[500010, 3999990], [500110, 3999990], [500110, 3999890], [500010, 3999890]];
+    const mask = polygonMask(g, boundary);
+    const r = designShapefiles(g, g.z, mask, boundary, 4, 26915, 'nad');
+    const rings = await ringsFromFile(new File([r.zip as BlobPart], 'nad.zip'));
+    expect(rings.length).toBe(1);
+    expect(rings[0][0][0]).toBeCloseTo(-93, 0);
+    expect(rings[0][0][1]).toBeCloseTo(36.1, 0);
+  });
+  it('refuses a boundary file in metres instead of loading it off the globe', async () => {
+    const gj = JSON.stringify({ type: 'Polygon', coordinates: [[[769100, 3954580], [769800, 3954580], [769800, 3955300], [769100, 3954580]]] });
+    await expect(ringsFromFile(new File([gj], 'f.geojson'))).rejects.toThrow(/latitude/);
+  });
+  it('spells out symbols the PDF fonts cannot draw', () => {
+    expect(pdfSafe('about ₹83,177 at ₹1.97/yd³')).toBe('about Rs 83,177 at Rs 1.97/yd³');
+    expect(pdfSafe('Cut 2.0 ft · ±4%')).toBe('Cut 2.0 ft · ±4%');
+  });
+  it('marks every place a targeted tile system leaves the field', () => {
+    // two valleys draining off opposite edges
+    const g = makeGrid(80, 60, (x, y) => 10 + 0.02 * Math.min(Math.abs(x - 40), Math.abs(x - 120)) + (x < 80 ? -0.002 * y : 0.002 * y), 2);
+    const mask = all(g);
+    const d = analyseDrainage(g.z, g.w, g.h, g.cell, 0.03, mask);
+    const lay = targetedLayout(g, mask, d.dir, d.accum, DI, DJ, { spacing: 20, depth: 1, minGrade: 0.001, dcMmDay: 9.5, n: 0.015, lateralMm: 100 }, 1000)!;
+    expect(lay.outlets!.length).toBeGreaterThanOrEqual(2);
+    expect(lay.outlets![0].flow).toBeGreaterThanOrEqual(lay.outlets![1].flow);
+    expect(lay.peakFlow).toBeCloseTo(lay.outlets![0].flow, 9);
+  });
+});

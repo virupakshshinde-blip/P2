@@ -4,6 +4,7 @@ import { coarsen, FlowResult, SOIL_GROUPS } from '../core/flow';
 import { analyseDrainage } from '../core/drainage';
 import type { Units } from '../core/units';
 import { runFlow } from './runFlow';
+import { pdfSafe } from '../core/report';
 
 export interface DrainReportInput {
   g: Grid;
@@ -100,7 +101,7 @@ export async function drainageReportPdf(inp: DrainReportInput): Promise<Blob> {
   doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(15);
   doc.text('Drainage: before and after', M, 13);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-  doc.text(`${inp.fieldName}  ·  ${date}`, W - M, 9, { align: 'right' });
+  doc.text(pdfSafe(`${inp.fieldName}  ·  ${date}`), W - M, 9, { align: 'right' });
   doc.text(inp.location, W - M, 14, { align: 'right' });
   doc.setTextColor(20, 22, 26);
 

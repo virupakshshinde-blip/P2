@@ -32,6 +32,8 @@ export interface TileLayout {
   drainedArea: number; // m²
   peakFlow: number; // m³/s at the outlet
   lengthBySize: Map<number, number>; // inches -> m
+  /** Every place the system leaves the field, biggest flow first (a targeted layout follows several draws). */
+  outlets?: { pt: Pt; flow: number }[];
 }
 
 /** Full-pipe capacity (m³/s) of a circular pipe, Manning: Q = 0.312/n · D^(8/3) · S^(1/2). */
@@ -253,7 +255,8 @@ export function targetedLayout(g: Grid, mask: Uint8Array, dir: Int8Array, accum:
   const next = (k: number) => { const d = dir[k]; if (d < 0) return -1; const i = k % g.w, j = (k - i) / g.w; const nk = (j + DJ[d]) * g.w + i + DI[d]; return isCh(nk) ? nk : -1; };
   let outlet = -1;
   const hasUp = new Uint8Array(mask.length);
-  for (let k = 0; k < mask.length; k++) { if (!isCh(k)) continue; const nk = next(k); if (nk >= 0) hasUp[nk] = 1; else if (outlet < 0 || accum[k] > accum[outlet]) outlet = k; }
+  const ends: number[] = [];
+  for (let k = 0; k < mask.length; k++) { if (!isCh(k)) continue; const nk = next(k); if (nk >= 0) hasUp[nk] = 1; else { ends.push(k); if (outlet < 0 || accum[k] > accum[outlet]) outlet = k; } }
   const seen = new Uint8Array(mask.length);
   const sizeAt = (k: number, nk: number) => {
     const L = g.cell * (Math.abs((k % g.w) - (nk % g.w)) + Math.abs(Math.floor(k / g.w) - Math.floor(nk / g.w)) > 1 ? Math.SQRT2 : 1);
@@ -280,5 +283,7 @@ export function targetedLayout(g: Grid, mask: Uint8Array, dir: Int8Array, accum:
   }
   if (outlet < 0) return null;
   const area = accum[outlet] * g.cell * g.cell;
-  return { runs, outlet: pt(outlet), outletInvert: g.z[outlet] - spec.depth, drainedArea: area, peakFlow: area * dc, lengthBySize };
+  // each draw leaves the field at its own spot; a lone channel cell with no pipe is not an outlet
+  const outlets = ends.filter((k) => hasUp[k]).sort((a, b) => accum[b] - accum[a]).map((k) => ({ pt: pt(k), flow: accum[k] * g.cell * g.cell * dc }));
+  return { runs, outlet: pt(outlet), outletInvert: g.z[outlet] - spec.depth, drainedArea: area, peakFlow: area * dc, lengthBySize, outlets };
 }
