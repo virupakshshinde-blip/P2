@@ -50,7 +50,7 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
     for (let k = 1; k <= n; k++) {
       doc.setPage(k);
       doc.setFontSize(7.5); doc.setTextColor(110, 116, 118);
-      doc.text('P2 field grading planner. Planning estimate from public lidar, not a survey or engineering document. Verify before grading.', M, 272);
+      doc.text('TerraGrade field grading planner. Planning estimate from public lidar, not a survey or engineering document. Verify before grading.', M, 272);
       doc.text(`Page ${k} of ${n}`, W - M, 272, { align: 'right' });
     }
   };

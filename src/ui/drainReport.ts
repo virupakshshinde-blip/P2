@@ -154,7 +154,7 @@ export async function drainageReportPdf(inp: DrainReportInput): Promise<Blob> {
 
   // hydrograph and notes on page 2
   doc.setFontSize(7.5); doc.setTextColor(110, 116, 118);
-  doc.text('P2 field grading planner. Planning estimate, not an engineering design.', M, 272);
+  doc.text('TerraGrade field grading planner. Planning estimate, not an engineering design.', M, 272);
   doc.text('Page 1 of 2', W - M, 272, { align: 'right' });
   doc.setTextColor(20, 22, 26); doc.setFontSize(10);
   doc.addPage();
@@ -193,7 +193,7 @@ export async function drainageReportPdf(inp: DrainReportInput): Promise<Blob> {
   ];
   for (const n of notes) { doc.text(doc.splitTextToSize(n, W - 2 * M), M, y); y += 8; }
   doc.setFontSize(7.5); doc.setTextColor(110, 116, 118);
-  doc.text('P2 field grading planner. Planning estimate, not an engineering design.', M, 272);
+  doc.text('TerraGrade field grading planner. Planning estimate, not an engineering design.', M, 272);
   doc.text('Page 2 of 2', W - M, 272, { align: 'right' });
   return doc.output('blob');
 }

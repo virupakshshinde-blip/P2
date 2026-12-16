@@ -1,4 +1,4 @@
-# P2 — field grading planner
+# TerraGrade — field grading planner
 
 A web app for planning farm field levelling and drainage, on a full-screen satellite map. Draw or import a
 field and it loads lidar elevation by itself (USGS 3DEP in the US, NRCan HRDEM in Canada, a 30 m model

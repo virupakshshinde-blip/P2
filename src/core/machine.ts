@@ -23,7 +23,7 @@ export function asciiGrid(g: Grid, v: Float32Array, decimals = 3): string {
  * Design surface as a LandXML 1.2 TIN. Vertices every `step` cells; each square of four
  * vertices inside the field becomes two triangles. Points are "northing easting elevation".
  */
-export function landXml(g: Grid, surf: Float32Array, step: number, epsg: number, name = 'P2 design'): { xml: string; points: number; faces: number } {
+export function landXml(g: Grid, surf: Float32Array, step: number, epsg: number, name = 'TerraGrade design'): { xml: string; points: number; faces: number } {
   const s = Math.max(1, Math.round(step));
   const cols = Math.floor((g.w - 1) / s) + 1, rows = Math.floor((g.h - 1) / s) + 1;
   const id = new Int32Array(cols * rows);
@@ -47,7 +47,7 @@ export function landXml(g: Grid, surf: Float32Array, step: number, epsg: number,
 <LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2" version="1.2" date="${now.toISOString().slice(0, 10)}" time="${now.toISOString().slice(11, 19)}">
 <Units><Metric areaUnit="squareMeter" linearUnit="meter" volumeUnit="cubicMeter" temperatureUnit="celsius" pressureUnit="milliBars" angularUnit="decimal degrees" directionUnit="decimal degrees"/></Units>
 <CoordinateSystem epsgCode="${epsg}" name="EPSG:${epsg}"/>
-<Application name="P2 field grading planner" version="0.2"/>
+<Application name="TerraGrade field grading planner" version="0.2"/>
 <Surfaces><Surface name="${name}"><Definition surfType="TIN">
 <Pnts>
 ${pts.join('\n')}
@@ -63,7 +63,7 @@ ${faces.join('\n')}
 
 /** Laser setup sheet: per plane, the grade in each axis, main fall, and design height at its centre. */
 export function laserSheet(planes: Plane[], epsg: number, fieldName: string, feet = false): string {
-  const out = [`P2 laser setup sheet: ${fieldName}`, `Coordinates: EPSG:${epsg} (UTM metres). Grades in percent; + means rising to the east / north.`, ''];
+  const out = [`TerraGrade laser setup sheet: ${fieldName}`, `Coordinates: EPSG:${epsg} (UTM metres). Grades in percent; + means rising to the east / north.`, ''];
   planes.forEach((p, n) => {
     const s = slopeSummary(p);
     out.push(

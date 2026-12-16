@@ -5,7 +5,7 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 /**
  * Content Security Policy for the published site. GitHub Pages can't send security headers, so the policy goes in a
  * <meta> tag. It lets the page load code only from its own files and talk only to the map, elevation, soil and search
- * services P2 uses. Add a host here when the app starts using a new one, or that feature will be blocked.
+ * services TerraGrade uses. Add a host here when the app starts using a new one, or that feature will be blocked.
  *  - 'wasm-unsafe-eval': GeoTIFF decoders (LERC, Zstandard) run WebAssembly; this does not allow JavaScript eval.
  *  - style 'unsafe-inline': Leaflet map markers carry inline style attributes.
  *  - worker blob:: the flow and error-band workers are bundled inline and started from blob URLs.
@@ -37,13 +37,13 @@ export const CSP = [
 /** Adds the CSP and referrer policy to the built index.html (not to the dev server, whose hot reload needs inline scripts). */
 function securityMeta(): Plugin {
   return {
-    name: 'p2-security-meta',
+    name: 'terragrade-security-meta',
     apply: 'build',
     // right after <meta charset>, so the charset stays first and the policy covers every script and style tag below it
     transformIndexHtml(html) {
       const meta = `<meta http-equiv="Content-Security-Policy" content="${CSP}" />\n<meta name="referrer" content="strict-origin-when-cross-origin" />`;
       const out = html.replace(/(<meta charset="UTF-8" \/>)/i, `$1\n${meta}`);
-      if (out === html) throw new Error('p2-security-meta: <meta charset="UTF-8" /> not found in index.html');
+      if (out === html) throw new Error('terragrade-security-meta: <meta charset="UTF-8" /> not found in index.html');
       return out;
     },
   };

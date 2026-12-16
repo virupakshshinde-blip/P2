@@ -18,6 +18,7 @@ export interface SavedProject {
   stakeSpacing: number; // metres
 }
 
+// Storage key kept from the app's earlier name so projects saved before the rename still open.
 const KEY = 'p2.projects.v1';
 
 /** Limits on imported boundary files, so a huge or hostile file gives a clear message instead of freezing the tab. */
@@ -27,7 +28,7 @@ export const MAX_RING_POINTS = 200_000;
 
 const isLonLat = (p: unknown): p is LonLat => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;
 
-/** A saved project read back from storage, or null if it is not one P2 wrote (storage can be edited or corrupted). */
+/** A saved project read back from storage, or null if it is not one TerraGrade wrote (storage can be edited or corrupted). */
 export function validProject(x: unknown): SavedProject | null {
   const q = x as SavedProject;
   if (!q || typeof q !== 'object' || typeof q.name !== 'string' || !q.name || q.name.length > 200) return null;
