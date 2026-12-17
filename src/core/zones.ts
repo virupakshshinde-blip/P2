@@ -98,7 +98,19 @@ export function designZones(
       offs.push(solve(zm));
     }
   else { const o = solve(mask); for (let z = 0; z < n; z++) offs.push(o); }
-  const surface = raw.map((v, k) => (zone[k] >= 0 ? v + offs[zone[k]] : NaN));
+  return designFromPlanes(g, mask, zone, n, planes.map((p, z) => ({ ...p, a: p.a + offs[z] })));
+}
+
+/** A design from planes that are already set (one per section), e.g. pinned by a shared job link. */
+export function designFromPlanes(g: Grid, mask: Uint8Array, zone: Int8Array, n: number, planes: Plane[]): ZonedDesign {
+  const surface = new Float32Array(g.w * g.h).fill(NaN);
+  for (let j = 0; j < g.h; j++)
+    for (let i = 0; i < g.w; i++) {
+      const k = j * g.w + i;
+      if (zone[k] < 0) continue;
+      const [x, y] = cellCenter(g, i, j);
+      surface[k] = planeAt(planes[zone[k]], x, y);
+    }
   let maxStep = 0;
   for (let j = 0; j < g.h; j++)
     for (let i = 0; i < g.w; i++) {
@@ -108,7 +120,7 @@ export function designZones(
       if (j + 1 < g.h && zone[k + g.w] >= 0 && zone[k + g.w] !== zone[k]) maxStep = Math.max(maxStep, Math.abs(surface[k] - surface[k + g.w]));
     }
   return {
-    planes: planes.map((p, z) => ({ ...p, a: p.a + offs[z] })),
+    planes,
     zone, n, surface, work: earthworkSurface(g, mask, surface), maxStep,
     perZone: Array.from({ length: n }, (_, z) => {
       const zm = new Uint8Array(mask.length);

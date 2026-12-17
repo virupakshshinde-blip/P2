@@ -10,7 +10,10 @@ import { ageWarning, LidarInfo } from './core/lidarDate';
 import { loadElevation, SOURCE_LABEL, inConus, inUsOther } from './core/sources';
 import { lonLatToUtm, utmToLonLat, utmZoneFor, utmEpsg } from './core/utm';
 import { gridCsv, boundaryGeoJson, Summary } from './core/export';
-import { zoneIds, designZones, cutFillFromSurface } from './core/zones';
+import { zoneIds, designZones, designFromPlanes, cutFillFromSurface } from './core/zones';
+import { encodeJob, decodeJob, jobUrl, volumeDrift, MAX_QR_CHARS, Job } from './core/jobLink';
+import { qrMatrix, qrPath } from './core/qr';
+import type { Plane } from './core/plane';
 import { sectionIds } from './core/sections';
 import { stakeGrid, stakesCsv } from './core/stakes';
 import { averageFix, compass, findStake, shotsCsv, Fix, Shot } from './core/fieldMode';
@@ -56,6 +59,7 @@ interface Dataset {
 }
 
 let dsCounter = 0;
+const SOURCE_NAME: Record<string, string> = { sample: 'sample lidar', '3dep': 'USGS lidar', hrdem: 'NRCan lidar', eu: 'national lidar', global: 'worldwide terrain', survey: 'a survey', upload: 'an elevation file' };
 /** Survey uploads above these sizes get a message instead of freezing the tab. */
 const MAX_SURVEY_BYTES = 100 * 1024 * 1024;
 const MAX_SURVEY_POINTS = 2_000_000;
@@ -210,6 +214,10 @@ export default function App() {
   const [target, setTarget] = useState(''); // stake id to walk to; '' = nearest
   const [shots, setShots] = useState<Shot[]>([]);
   const [follow, setFollow] = useState(true);
+  // a job opened from a shared link: its planes stay pinned until the user changes the design
+  const [pinned, setPinned] = useState<{ zone: number; planes: Plane[]; armed: boolean; key?: string } | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [share, setShare] = useState<{ url: string; qr: boolean[][] | null; name: string } | null>(null);
   const [smooth, setSmooth] = useState(true);
   useEffect(() => {
     fixes.current = [];
@@ -308,10 +316,11 @@ export default function App() {
       const zone = new Int8Array(mask.length).map((_, k) => (mask[k] ? 0 : -1));
       return { d: { planes: [], zone, n: 1, surface: r.surface, work: r.work, maxStep: 0, perZone: [r.work] }, err: '' };
     }
+    if (pinned && pinned.planes.length && pinned.zone === ds.zone && pinned.planes.length === zoneInfo.n) return { d: designFromPlanes(g, mask, zoneInfo.zone, zoneInfo.n, pinned.planes), err: '' };
     try {
       return { d: designZones(g, mask, zoneInfo.zone, zoneInfo.n, ratio, slopeMode === 'fixed' ? { sx: fixE / 100, sy: fixN / 100 } : null, 40, balance), err: '' };
     } catch (e) { return { d: null, err: (e as Error).message }; }
-  }, [g, mask, zoneInfo, ratio, slopeMode, fixE, fixN, balance, designKind, optRes]);
+  }, [g, mask, zoneInfo, ratio, slopeMode, fixE, fixN, balance, designKind, optRes, pinned, ds.zone]);
   const design = designRes.d;
 
   const cutfill = useMemo(() => (design && mask ? cutFillFromSurface(g, mask, design.surface) : null), [g, mask, design]);
@@ -630,6 +639,66 @@ export default function App() {
     }
   }
 
+  // ---- shareable job links
+  const designKey = `${ds.key}|${ringKey(boundary)}|${JSON.stringify(sectionLines)}|${ratio}|${balance}|${slopeMode}|${fixE}|${fixN}|${strips}|${stripAxis}|${designKind}`;
+  useEffect(() => {
+    if (!pinned) return;
+    if (pinned.armed && !pinned.key) { if (fieldOk) setPinned({ ...pinned, key: designKey }); return; }
+    if (pinned.key && pinned.key !== designKey) { setPinned(null); setJob(null); setMsg('The design was changed, so it no longer matches the shared job.'); }
+  }, [pinned, designKey, fieldOk]);
+
+  function currentJob(): Job {
+    const name = projectName.trim() || ds.name;
+    return {
+      ...currentProject(name), design: designKind, strips, stripAxis,
+      ...(designKind === 'optimised' ? { opt: { minPct: optMinPct, maxPct: optMaxPct, detail: optDetail, outlet: optOutlet } } : {}),
+      ...(design && designKind === 'plane' && design.planes.length ? { pin: { zone: ds.zone, planes: design.planes } } : {}),
+      ...(design ? { check: { cut: design.work.cut, fill: design.work.fill, source: ds.source } } : {}),
+    };
+  }
+
+  async function shareJob() {
+    if (!design || !fieldOk) return;
+    try {
+      const j = currentJob();
+      const url = jobUrl(await encodeJob(j));
+      setShare({ url, name: j.name, qr: url.length <= MAX_QR_CHARS ? qrMatrix(url) : null });
+    } catch (e) { setMsg(`Could not make the link (${(e as Error).message}).`); }
+  }
+
+  async function openJob(j: Job) {
+    setStakeOn(false); setPinned(null);
+    setRatio(j.ratio); setBalance(j.balance); setSlopeMode(j.slopeMode); setFixE(j.fixE); setFixN(j.fixN); setUnitSys(j.units); setStakeSpacing(j.stakeSpacing);
+    setDesignKind(j.design); setStrips(j.strips); setStripAxis(j.stripAxis);
+    if (j.opt) { setOptMinPct(j.opt.minPct); setOptMaxPct(j.opt.maxPct); setOptDetail(j.opt.detail); setOptOutlet(j.opt.outlet); }
+    setProjectName(j.name); setJob(j); setFieldTab('cutfill');
+    setGoto({ lat: j.boundary.reduce((a, p) => a + p[1], 0) / j.boundary.length, lon: j.boundary.reduce((a, p) => a + p[0], 0) / j.boundary.length, z: 16, key: Date.now() });
+    // keep it on this phone too, so it is in Projects after the link is gone
+    try { setProjects(saveProject({ ...j, savedAt: j.savedAt || new Date().toISOString() })); } catch { /* storage blocked: the link still works */ }
+    setMsg(`Opening the shared job ${j.name}…`);
+    const ok = await useRing(j.boundary, j.name);
+    if (!ok) { setMsg(`Could not load ground heights for ${j.name}. Check the signal and open the link again.`); return; }
+    const z = utmZoneFor(j.boundary[0][0]);
+    setSectionLines(j.sections.map((l) => l.map(([x, y]) => mm(lonLatToUtm(x, y, z)))));
+    setPinned({ zone: j.pin?.zone ?? ds.zone, planes: j.pin?.planes ?? [], armed: true });
+    if (window.innerWidth < 820) setCollapsed(true);
+    setStakeOn(true);
+    setMsg(`Opened ${j.name} in field mode.`);
+  }
+
+  // a job link opens on load, and again if another one is pasted into this tab
+  const openJobRef = useRef(openJob); openJobRef.current = openJob;
+  useEffect(() => {
+    const read = () => decodeJob(location.hash).then((j) => {
+      if (j instanceof Error) setMsg(`Could not open the job link: ${j.message}.`);
+      else if (j) openJobRef.current(j);
+    });
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
+  const drift = job && design ? volumeDrift(job.check, design.work.cut, design.work.fill) : 0;
+
   async function onDemFile(f: File) {
     try {
       if (f.size > MAX_DEM_BYTES) { setMsg(`Could not read that file: it is over ${MAX_DEM_BYTES / 1073741824} GB; clip it to the field first.`); return; }
@@ -730,6 +799,7 @@ export default function App() {
       fieldName: projectName || ds.name, location: centreLL ? `${centreLL[1].toFixed(5)}, ${centreLL[0].toFixed(5)}` : '', epsg: ds.epsg, units: U, ratio, balance,
       work: design.work, area, band, sections: design.planes.map((p, k) => ({ plane: p, work: design.perZone[k] })), maxStep: design.maxStep,
       stakes: stakeInfo.stakes, stakeRows: stakeInfo.rows, stakeCols: stakeInfo.cols, stakeSpacing, mapPng: png, notes,
+      jobQr: await encodeJob(currentJob()).then((h) => { const u = jobUrl(h); return u.length <= MAX_QR_CHARS ? qrMatrix(u) : null; }).catch(() => null),
     });
     await save(`${fileBase}-cut-sheet.pdf`, blob, 'application/pdf');
   }
@@ -1036,6 +1106,7 @@ export default function App() {
                       {fieldTab === 'cutfill' && (
                         <div className="tabbody">
                           <button className={stakeOn ? 'primary wide' : 'wide'} onClick={() => { if (!stakeOn && window.innerWidth < 820) setCollapsed(true); setStakeOn(!stakeOn); }}>{stakeOn ? '■ Stop stake-out' : '📍 Stake out with GPS'}</button>
+                          <button className="wide" disabled={!design} title="A link that opens this design in field mode on the operator's phone" onClick={shareJob}>🔗 Share job link</button>
                           <div className="seg2 wide" role="radiogroup" aria-label="Design type">
                             <button className={designKind === 'plane' ? 'on' : ''} onClick={() => setDesignKind('plane')}>Plane</button>
                             <button className={designKind === 'optimised' ? 'on' : ''} onClick={() => setDesignKind('optimised')}>Optimised</button>
@@ -1204,6 +1275,7 @@ export default function App() {
                   <li key={pr.name}><button className="link" onClick={() => openProject(pr)}>{pr.name}</button> <span className="muted small">{new Date(pr.savedAt).toLocaleDateString()}</span> <button className="link danger" onClick={() => setProjects(deleteProject(pr.name))}>Delete</button></li>
                 ))}</ul>
               ) : <p className="muted small">Saved projects stay in this browser. Elevation reloads when you open one.</p>}
+              <button disabled={!design || !fieldOk} title="A link that opens this design in field mode on the operator's phone" onClick={shareJob}>🔗 Share job link with an operator</button>
             </div>
           ), projects.length ? `${projects.length} saved` : '')}
           <p className="credits">Elevation: USGS 3DEP, NRCan HRDEM, AWS Terrain Tiles. Imagery: Esri or USGS. Soil: ISRIC SoilGrids (CC BY 4.0). Search: OpenStreetMap. Planning estimates only; check with a survey before moving dirt.</p>
@@ -1439,6 +1511,12 @@ export default function App() {
             }
             return (
               <div className="stakeout field-mode" role="status" aria-live="polite">
+                {job && (
+                  <div className="so-job">
+                    <span>Job <b>{job.name}</b>{job.savedAt ? ` · shared ${new Date(job.savedAt).toLocaleDateString()}` : ''}{pinned?.planes.length ? ' · designer\'s grades' : ''}</span>
+                    {drift > 0.05 && <small className="warn-text">This phone's ground heights give {U.vol(design!.work.cut)} {U.volUnit} of cut; the designer had {U.vol(job.check!.cut)} ({Math.round(drift * 100)}% apart{job.check!.source !== ds.source ? `, ${SOURCE_NAME[job.check!.source] ?? job.check!.source} there, ${SOURCE_NAME[ds.source]} here` : ''}). Check a few stakes before you trust it.</small>}
+                  </div>
+                )}
                 {body}
                 <div className="so-foot">
                   <span>{gps ? `GPS ±${U.dist(gps.acc)}${smooth && fixes.current.length > 1 ? ' · averaged' : ''}${gps.acc > 5 ? ' · phone GPS: find spots, not set grade' : ''}` : ''}</span>
@@ -1451,6 +1529,26 @@ export default function App() {
               </div>
             );
           })()}
+          {share && (
+            <div className="share-dlg" role="dialog" aria-modal="true" aria-label="Share job link" onClick={(e) => { if (e.target === e.currentTarget) setShare(null); }}>
+              <div className="share-box">
+                <div className="row-sb"><b>Share {share.name}</b><button className="icon" aria-label="Close" onClick={() => setShare(null)}>✕</button></div>
+                <p className="small muted">The operator opens this on their phone and lands in field mode on this design: the outline, sections, grades and stake grid. Ground heights download on the phone, so it needs signal the first time.</p>
+                {share.qr ? (
+                  <svg className="share-qr" viewBox={`-4 -4 ${share.qr.length + 8} ${share.qr.length + 8}`} role="img" aria-label="QR code of the job link" shapeRendering="crispEdges">
+                    <rect x={-4} y={-4} width={share.qr.length + 8} height={share.qr.length + 8} fill="#fff" />
+                    <path d={qrPath(share.qr)} fill="#000" />
+                  </svg>
+                ) : <p className="small warn-text">This field's outline is too detailed for a QR code ({share.url.length.toLocaleString()} characters). Send the link instead.</p>}
+                <input className="share-url" readOnly value={share.url} aria-label="Job link" onFocus={(e) => e.currentTarget.select()} />
+                <div className="row2">
+                  <button className="primary" onClick={() => navigator.clipboard?.writeText(share.url).then(() => setMsg('Job link copied.'), () => setMsg('This browser blocked copying. Select the link and copy it by hand.'))}>Copy link</button>
+                  {typeof navigator.share === 'function' && <button onClick={() => navigator.share({ title: `TerraGrade job: ${share.name}`, url: share.url }).catch(() => {})}>Send…</button>}
+                </div>
+                <p className="small muted">The job sits after the # in the link, which browsers do not send to any server. Anyone with the link can open the field, so send it only to your crew.</p>
+              </div>
+            </div>
+          )}
           <div className="br-stack">
             {fieldOk && design && !stakeOn && <button className="primary field-go" onClick={() => { if (window.innerWidth < 820) setCollapsed(true); setStakeOn(true); }}>📍 Field mode</button>}
             <div className="unit-tog"><button className={unitSys === 'us' ? 'on' : ''} onClick={() => setUnitSys('us')}>Imperial</button><button className={unitSys === 'metric' ? 'on' : ''} onClick={() => setUnitSys('metric')}>Metric</button></div>
