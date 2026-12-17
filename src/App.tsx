@@ -27,6 +27,8 @@ import BandWorker from './ui/bandWorker?worker&inline';
 import { units as makeUnits, UnitSystem } from './core/units';
 import { listProjects, saveProject, deleteProject, ringsFromFile, SavedProject, LonLat } from './core/project';
 import { cutSheetPdf } from './core/report';
+import { farmRow, farmBounds, farmCsv, FieldSummary } from './core/farm';
+import { FarmView, farmColour } from './ui/FarmView';
 import { contourLevees, leveesGeoJson, leveesKml, simplify, paddies } from './core/levees';
 import { profile, profileStats, ProfilePoint, vertexDistances, legGrades } from './core/profile';
 import { valleyDam, ringPit } from './core/pond';
@@ -159,9 +161,11 @@ export default function App() {
   const [m3PerHour, setM3PerHour] = useState(120);
   const [tinStep, setTinStep] = useState(5);
   const [query, setQuery] = useState('');
-  const [goto, setGoto] = useState<{ lat: number; lon: number; z: number; key: number; bbox?: [number, number, number, number] } | null>(null);
+  const [goto, setGoto] = useState<{ lat: number; lon: number; z: number; key: number; bbox?: [number, number, number, number]; pad?: { tl: [number, number]; br: [number, number] } } | null>(null);
   const [projects, setProjects] = useState<SavedProject[]>(() => { try { return listProjects(); } catch { return []; } });
   const [projectName, setProjectName] = useState('');
+  const [farmOpen, setFarmOpen] = useState(false);
+  const [farmHover, setFarmHover] = useState('');
   const [panel, setPanel] = useState<string>('design');
   const [leveeOn, setLeveeOn] = useState(false);
   const [leveeSrc, setLeveeSrc] = useState<'design' | 'existing'>('existing');
@@ -600,11 +604,19 @@ export default function App() {
   }
 
   function currentProject(name: string): SavedProject {
+    // results go with the save so the farm view can compare fields without downloading elevation again
+    const summary: FieldSummary | undefined = fieldOk && design ? {
+      cut: design.work.cut, fill: design.work.fill, maxCut: design.work.maxCut, maxFill: design.work.maxFill,
+      relief: Number.isFinite(zs.max - zs.min) ? zs.max - zs.min : 0, outlets: flowStats?.outlets ?? 0, wet: flowStats?.wet ?? 0, elevation: lidarText,
+    } : undefined;
     return {
       name, savedAt: new Date().toISOString(), source: ds.source === 'sample' ? 'sample' : 'live',
       boundary: boundary.map(toLonLat) as LonLat[], sections: sectionLines.map((l) => l.map(toLonLat) as LonLat[]),
-      ratio, balance, slopeMode, fixE, fixN, units: unitSys, stakeSpacing,
+      ratio, balance, slopeMode, fixE, fixN, units: unitSys, stakeSpacing, summary,
     };
+  }
+  function saveCurrent(name: string) {
+    try { setProjects(saveProject(currentProject(name))); setProjectName(name); setMsg(`Saved ${name} in this browser.`); } catch { setMsg('This browser blocked saving.'); }
   }
 
   async function openProject(pr: SavedProject) {
@@ -768,6 +780,25 @@ export default function App() {
     });
   }, [fieldOk, mask, maskCount, busy, g, ds.source, ds.lidar, centreLL?.[0], centreLL?.[1], rmse, band, U]);
   const bandText = band ? `${U.vol(band.cutP05)}–${U.vol(band.cutP95)}` : bandBusy ? 'working…' : '—';
+  // farm view: every saved field on the map and in one table
+  const farmRows = useMemo(() => projects.map(farmRow), [projects]);
+  const farmMap = useMemo(() => (farmOpen ? farmRows.map((r) => ({
+    name: r.name, ring: r.ring, colour: farmColour(r.cutPerHa), hi: r.name === farmHover,
+    label: `${U.area(r.area)} ${U.areaUnit}${r.summary ? ` · cut ${U.vol(r.summary.cut)} ${U.volUnit}` : ''}`,
+  })) : undefined), [farmOpen, farmRows, farmHover, U]);
+  // keep the fields clear of the side panel and the farm table when fitting the map to them
+  const farmPad = () => {
+    const phone = window.innerWidth <= 820;
+    return { tl: [phone || collapsed ? 70 : 390, 20] as [number, number], br: [!phone && fieldOk && legendOpen ? 320 : 60, Math.round(window.innerHeight * (phone ? 0.6 : 0.48)) + 50] as [number, number] };
+  };
+  function fitFarm() {
+    const b = farmBounds(farmRows);
+    if (b) setGoto({ lat: (b[0] + b[1]) / 2, lon: (b[2] + b[3]) / 2, z: 14, bbox: b, pad: farmPad(), key: Date.now() });
+  }
+  function zoomFarm(name: string) {
+    const r = farmRows.find((q) => q.name === name), b = r && farmBounds([r]);
+    if (b) setGoto({ lat: (b[0] + b[1]) / 2, lon: (b[2] + b[3]) / 2, z: 16, bbox: b, pad: farmPad(), key: Date.now() });
+  }
   const P = (id: string, title: string, body: React.ReactNode, sub?: string) => (
     <section className={`panel ${panel === id ? 'open' : ''}`}>
       <button className="panel-head" aria-expanded={panel === id} onClick={() => setPanel(panel === id ? '' : id)}>
@@ -859,6 +890,7 @@ export default function App() {
             onFinishBoundary={finishBoundary} onCancelBoundary={() => { setBoundary([]); setMode('none'); }}
             onEditLine={(kind, pts) => { if (kind === 'well') setWell(pts[0]); else setEdits((e) => [...e, { kind, pts }]); setMode('none'); }}
             edits={fieldTab === 'drainage' ? edits : []} well={fieldTab === 'levees' ? well : null} onMap={(m) => { mapRef.current = m; }}
+            farm={farmMap} onFarmPick={zoomFarm} onFarmHover={setFarmHover}
           />
 
           <nav className={`lbar ${barPos ? 'moved' : ''}`} aria-label="Toolbar" style={barPos ? { left: barPos.x, top: barPos.y } : undefined}>
@@ -884,6 +916,7 @@ export default function App() {
             <i />
             <button className={mode === 'boundary' ? 'on' : ''} title="Draw field area" aria-label="Draw field area" onClick={() => { setCollapsed(false); setBoundary([]); setSectionLines([]); setMode('boundary'); setMsg(''); }}>⬚</button>
             <button className={mode === 'profile' ? 'on' : ''} title="Draw elevation profile" aria-label="Draw elevation profile" onClick={() => { addingProfile.current = false; setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); }}>⟋</button>
+            <button className={farmOpen ? 'on' : ''} title="Farm view: all saved fields" aria-label="Farm view" aria-pressed={farmOpen} onClick={() => { if (!farmOpen) { if (window.innerWidth <= 820) setCollapsed(true); fitFarm(); } setFarmOpen(!farmOpen); }}>⊞</button>
             <i />
             {([['cutfill', '◩', 'Cut / fill'], ['drainage', '≋', 'Drainage'], ['levees', '⌇', 'Levees'], ['pond', '◍', 'Pond'], ['tile', '▦', 'Tile']] as const).map(([t, ic, name]) => (
               <button key={t} disabled={!closed} className={closed && fieldTab === t ? 'on' : ''} title={closed ? name : `${name} (draw a field first)`} aria-label={name} onClick={() => { goTab(t); setCollapsed(false); }}>{ic}</button>
@@ -1164,7 +1197,7 @@ export default function App() {
             <div className="stack-v">
               <div className="row">
                 <input aria-label="Project name" maxLength={100} placeholder="Project name" value={projectName} onChange={(e) => setProjectName(e.target.value)} />
-                <button className="primary" disabled={!closed || !projectName.trim()} onClick={() => { try { setProjects(saveProject(currentProject(projectName.trim()))); setMsg(`Saved ${projectName.trim()} in this browser.`); } catch { setMsg('This browser blocked saving.'); } }}>Save</button>
+                <button className="primary" disabled={!closed || !projectName.trim()} onClick={() => saveCurrent(projectName.trim())}>Save</button>
               </div>
               {projects.length ? (
                 <ul className="projects">{projects.map((pr) => (
@@ -1341,6 +1374,14 @@ export default function App() {
             </div>
           </aside>
 
+          {farmOpen && (
+            <FarmView rows={farmRows} U={U} current={projects.some((q) => q.name === projectName) ? projectName : ''} hover={farmHover} onHover={setFarmHover}
+              onZoom={zoomFarm} onFitAll={fitFarm} onClose={() => setFarmOpen(false)}
+              onOpen={(n) => { const pr = projects.find((q) => q.name === n); if (pr) openProject(pr); }}
+              onDelete={(n) => setProjects(deleteProject(n))}
+              onCsv={() => save('farm-fields.csv', farmCsv(farmRows, U), 'text/csv')}
+              onSave={closed ? saveCurrent : null} defaultName={projectName || `Field ${projects.length + 1}`} />
+          )}
           {fieldOk && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : multiBest && design ? `${design.n} sections, each its own plane` : undefined} />}
           {fieldOk && !legendOpen && <button className="legend-open" onClick={() => setLegendOpen(true)}>Legend ‹</button>}
           {!fieldOk && lidarOp > 0 && lidarLayerOn && <LegendCard layer="elevation" rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={null} ratio={ratio} fall={fallNow} interval={interval} sheds={0} onClose={() => setLidarOp(0)} />}
