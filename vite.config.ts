@@ -22,6 +22,9 @@ const DATA_APIS = [
   'https://geo.api.vlaanderen.be', // Belgium Flanders lidar
   'https://data.geo.admin.ch', // Switzerland swissALTI3D
   'https://ags.cuzk.gov.cz', // Czechia DMR 5G
+  'https://nz-elevation.s3.ap-southeast-2.amazonaws.com', // New Zealand LINZ lidar
+  'https://cyberjapandata.gsi.go.jp', // Japan GSI DEM
+  'https://services.ga.gov.au', // Australia GA 5 m DEM
   'https://s3.amazonaws.com', // AWS terrain tiles
   'https://rest.isric.org', // SoilGrids
   'https://nominatim.openstreetmap.org', // place search
