@@ -3,7 +3,7 @@
 // A service that fails (outside its country, no data yet, offline or not allowing browser requests) is skipped
 // and the loader falls through to the next source, ending at the worldwide 30 m terrain.
 import proj4 from 'proj4';
-import { fromArrayBuffer } from 'geotiff';
+import { fromArrayBuffer, fromUrl } from 'geotiff';
 import type { Grid } from './grid';
 import { fetchWithTimeout } from './threedep';
 import { utmToLonLat } from './utm';
@@ -18,8 +18,10 @@ export interface EuService {
   crs: string;
   /** Rough country box, used only to choose which services to try. */
   covers: (lon: number, lat: number) => boolean;
-  /** GeoTIFF request for a box in the national grid, w x h pixels. */
-  url: (x0: number, y0: number, x1: number, y1: number, w: number, h: number) => string;
+  /** GeoTIFF request for a box in the national grid, w x h pixels. Services without one use `tiles`. */
+  url?: (x0: number, y0: number, x1: number, y1: number, w: number, h: number) => string;
+  /** Tiled services: find the cloud-optimised GeoTIFFs covering a box (in the national grid). */
+  tiles?: (x0: number, y0: number, x1: number, y1: number, res: number) => Promise<TileRef[]>;
   /** Biggest image the service hands out in one request. */
   maxPx: number;
 }
@@ -27,6 +29,37 @@ export interface EuService {
 const UTM = (zone: number) => `+proj=utm +zone=${zone} +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs`;
 const RD = '+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +k=0.9999079 +x_0=155000 +y_0=463000 +ellps=bessel +towgs84=565.417,50.3319,465.552,-0.398957,0.343988,-1.8774,4.0725 +units=m +no_defs';
 const L93 = '+proj=lcc +lat_0=46.5 +lon_0=3 +lat_1=49 +lat_2=44 +x_0=700000 +y_0=6600000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs';
+
+/** One cloud-optimised GeoTIFF tile and its extent in the national grid. */
+export interface TileRef { href: string; x0: number; y0: number; x1: number; y1: number }
+
+const BL72 = '+proj=lcc +lat_0=90 +lon_0=4.36748666666667 +lat_1=51.1666672333333 +lat_2=49.8333339 +x_0=150000.013 +y_0=5400088.438 +ellps=intl +towgs84=-106.869,52.2978,-103.724,0.3366,-0.457,1.8422,-1.2747 +units=m +no_defs';
+const KROVAK = '+proj=krovak +lat_0=49.5 +lon_0=24.8333333333333 +alpha=30.2881397527778 +k=0.9999 +x_0=0 +y_0=0 +ellps=bessel +towgs84=589,76,480,0,0,0,0 +units=m +no_defs';
+const LV95 = '+proj=somerc +lat_0=46.9524055555556 +lon_0=7.43958333333333 +k_0=1 +x_0=2600000 +y_0=1200000 +ellps=bessel +towgs84=674.374,15.056,405.346,0,0,0,0 +units=m +no_defs';
+
+export const SWISS_STAC = 'https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items';
+
+/** swissALTI3D: 1 km COG tiles listed by the federal STAC catalogue; newest tile per square, 0.5 m or 2 m. */
+export async function swissTiles(x0: number, y0: number, x1: number, y1: number, res: number): Promise<TileRef[]> {
+  const inv = proj4(LV95, 'EPSG:4326');
+  const ll = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map((p) => inv.forward(p) as [number, number]);
+  const bbox = [Math.min(...ll.map((p) => p[0])), Math.min(...ll.map((p) => p[1])), Math.max(...ll.map((p) => p[0])), Math.max(...ll.map((p) => p[1]))].map((v) => v.toFixed(6)).join(',');
+  const r = await fetchWithTimeout(`${SWISS_STAC}?bbox=${bbox}&limit=100`, 20_000);
+  if (!r.ok) throw new Error(`catalogue HTTP ${r.status}`);
+  const items = (await r.json()).features as { id: string; assets: Record<string, { href: string; 'eo:gsd'?: number; type?: string }> }[];
+  const best = new Map<string, { year: number; href: string }>();
+  for (const it of items ?? []) {
+    const m = /_(\d{4})_(\d{4})-(\d{4})$/.exec(it.id);
+    if (!m) continue;
+    const tifs = Object.values(it.assets).filter((a) => /\.tif$/i.test(a.href));
+    const want = res >= 2 ? 2 : 0.5;
+    const a = tifs.find((t) => t['eo:gsd'] === want || new RegExp(`_${want}_2056_`).test(t.href)) ?? tifs[0];
+    if (!a) continue;
+    const key = `${m[2]}-${m[3]}`, year = +m[1];
+    if ((best.get(key)?.year ?? -1) < year) best.set(key, { year, href: a.href });
+  }
+  return [...best.entries()].map(([k, v]) => { const [e, n] = k.split('-').map(Number); return { href: v.href, x0: e * 1000, y0: n * 1000, x1: e * 1000 + 1000, y1: n * 1000 + 1000 }; });
+}
 
 const box = (a: number, b: number, c: number, d: number) => (lon: number, lat: number) => lon > a && lon < c && lat > b && lat < d;
 const f = (v: number) => v.toFixed(2);
@@ -46,6 +79,21 @@ export const EU_SERVICES: EuService[] = [
     id: 'de-nrw', country: 'Germany (North Rhine-Westphalia)', label: 'DGM1 1 m lidar DTM (Geobasis NRW)', res: 1, crs: UTM(32), maxPx: 4000,
     covers: box(5.85, 50.3, 9.47, 52.54),
     url: (x0, y0, x1, y1) => `https://www.wcs.nrw.de/geobasis/wcs_nw_dgm?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage&COVERAGEID=nw_dgm&FORMAT=image/tiff&SUBSET=x(${f(x0)},${f(x1)})&SUBSET=y(${f(y0)},${f(y1)})`,
+  },
+  {
+    id: 'be-vl', country: 'Belgium (Flanders and Brussels)', label: 'DHMV II 1 m lidar DTM (Digitaal Vlaanderen)', res: 1, crs: BL72, maxPx: 4000,
+    covers: (lon, lat) => lat > 50.67 && lat < 51.51 && lon > 2.53 && lon < 5.92,
+    url: (x0, y0, x1, y1) => `https://geo.api.vlaanderen.be/DHMV/wcs?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage&COVERAGEID=DHMVII_DTM_1m&FORMAT=image/tiff&SUBSET=x(${f(x0)},${f(x1)})&SUBSET=y(${f(y0)},${f(y1)})`,
+  },
+  {
+    id: 'ch-alti3d', country: 'Switzerland', label: 'swissALTI3D 0.5 m lidar DTM (swisstopo)', res: 0.5, crs: LV95, maxPx: 4000,
+    covers: box(5.95, 45.81, 10.5, 47.81),
+    tiles: swissTiles,
+  },
+  {
+    id: 'cz-dmr5g', country: 'Czechia', label: 'DMR 5G lidar DTM (ČÚZK)', res: 2, crs: KROVAK, maxPx: 4000,
+    covers: box(12.09, 48.55, 18.86, 51.06),
+    url: (x0, y0, x1, y1, w, h) => `https://ags.cuzk.gov.cz/arcgis2/rest/services/dmr5g/ImageServer/exportImage?bbox=${f(x0)},${f(y0)},${f(x1)},${f(y1)}&bboxSR=5514&imageSR=5514&size=${w},${h}&format=tiff&pixelType=F32&noData=-9999&interpolation=RSP_BilinearInterpolation&renderingRule=${encodeURIComponent('{"rasterFunction":"None"}')}&f=image`,
   },
   {
     id: 'es-ign', country: 'Spain', label: 'IGN MDT05 5 m (from PNOA lidar)', res: 5, crs: UTM(30), maxPx: 4000,
@@ -86,10 +134,45 @@ export function requestBox(s: EuService, x0: number, y0: number, x1: number, y1:
   return { bx0, by0, bx1, by1, w: Math.max(2, Math.round((bx1 - bx0) / res)), h: Math.max(2, Math.round((by1 - by0) / res)), tr };
 }
 
+type Sampler = (X: number, Y: number) => number;
+
+async function tiledSampler(s: EuService, bx0: number, by0: number, bx1: number, by1: number, res: number): Promise<Sampler> {
+  const refs = await s.tiles!(bx0, by0, bx1, by1, res);
+  if (!refs.length) throw new Error('no tiles here');
+  if (refs.length > 16) throw new Error('field too large for tiled lidar');
+  const parts = await Promise.all(refs.map(async (t) => {
+    const img = await (await fromUrl(t.href, {})).getImage(0);
+    const W = img.getWidth(), H = img.getHeight(), rx = (t.x1 - t.x0) / W, ry = (t.y1 - t.y0) / H;
+    const c0 = Math.max(0, Math.floor((Math.max(bx0, t.x0) - t.x0) / rx)), c1 = Math.min(W, Math.ceil((Math.min(bx1, t.x1) - t.x0) / rx));
+    const r0 = Math.max(0, Math.floor((t.y1 - Math.min(by1, t.y1)) / ry)), r1 = Math.min(H, Math.ceil((t.y1 - Math.max(by0, t.y0)) / ry));
+    if (c1 - c0 < 2 || r1 - r0 < 2) return null;
+    const ras = (await img.readRasters({ window: [c0, r0, c1, r1], samples: [0], interleave: true })) as unknown as ArrayLike<number>;
+    return { t, ras, w: c1 - c0, h: r1 - r0, ox: t.x0 + c0 * rx, oy: t.y1 - r0 * ry, rx, ry };
+  }));
+  const ok = parts.filter((p): p is NonNullable<typeof p> => p !== null);
+  return (X, Y) => {
+    for (const p of ok) if (X >= p.t.x0 && X < p.t.x1 && Y > p.t.y0 && Y <= p.t.y1) {
+      const v = sampleBilinear(p.ras, p.w, p.h, p.ox, p.oy, p.rx, p.ry, X, Y);
+      if (!Number.isNaN(v)) return v;
+    }
+    return NaN;
+  };
+}
+
 export async function fetchEuService(s: EuService, g: Grid, zone: number, north: boolean): Promise<Grid> {
   const x0 = g.x0, x1 = g.x0 + g.w * g.cell, y1 = g.yTop, y0 = g.yTop - g.h * g.cell;
   const { bx0, by0, bx1, by1, w, h, tr } = requestBox(s, x0, y0, x1, y1, zone, north, g.cell);
-  const r = await fetchWithTimeout(s.url(bx0, by0, bx1, by1, w, h), 45_000);
+  const sample = s.tiles ? await tiledSampler(s, bx0, by0, bx1, by1, Math.max(s.res, g.cell)) : await wholeSampler(s, bx0, by0, bx1, by1, w, h);
+  for (let j = 0; j < g.h; j++)
+    for (let i = 0; i < g.w; i++) {
+      const [X, Y] = tr.forward(utmToLonLat(g.x0 + (i + 0.5) * g.cell, g.yTop - (j + 0.5) * g.cell, zone, north));
+      g.z[j * g.w + i] = sample(X, Y);
+    }
+  return g;
+}
+
+async function wholeSampler(s: EuService, bx0: number, by0: number, bx1: number, by1: number, w: number, h: number): Promise<Sampler> {
+  const r = await fetchWithTimeout(s.url!(bx0, by0, bx1, by1, w, h), 45_000);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const type = r.headers.get('content-type') ?? '';
   if (/xml|html|json|text/i.test(type)) throw new Error('the service sent an error page, not terrain');
@@ -102,10 +185,5 @@ export async function fetchEuService(s: EuService, g: Grid, zone: number, north:
   const nd = img.getGDALNoData();
   const ras = (await img.readRasters({ samples: [0], interleave: true })) as unknown as ArrayLike<number>;
   const z = nd == null ? ras : Float32Array.from(ras as ArrayLike<number>, (v) => (v === nd ? NaN : v));
-  for (let j = 0; j < g.h; j++)
-    for (let i = 0; i < g.w; i++) {
-      const [X, Y] = tr.forward(utmToLonLat(g.x0 + (i + 0.5) * g.cell, g.yTop - (j + 0.5) * g.cell, zone, north));
-      g.z[j * g.w + i] = sampleBilinear(z, W, H, ox, oy, rx, ry, X, Y);
-    }
-  return g;
+  return (X, Y) => sampleBilinear(z, W, H, ox, oy, rx, ry, X, Y);
 }

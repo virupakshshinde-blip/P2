@@ -19,6 +19,9 @@ const DATA_APIS = [
   'https://data.geopf.fr', // France IGN lidar
   'https://www.wcs.nrw.de', // Germany NRW lidar
   'https://servicios.idee.es', // Spain IGN MDT
+  'https://geo.api.vlaanderen.be', // Belgium Flanders lidar
+  'https://data.geo.admin.ch', // Switzerland swissALTI3D
+  'https://ags.cuzk.gov.cz', // Czechia DMR 5G
   'https://s3.amazonaws.com', // AWS terrain tiles
   'https://rest.isric.org', // SoilGrids
   'https://nominatim.openstreetmap.org', // place search

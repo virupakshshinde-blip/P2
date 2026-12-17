@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { writeArrayBuffer } from 'geotiff';
 import proj4 from 'proj4';
-import { EU_SERVICES, euServicesAt, fetchEuService, requestBox, sampleBilinear } from '../src/core/euLidar';
+import { EU_SERVICES, euServicesAt, fetchEuService, requestBox, sampleBilinear, swissTiles } from '../src/core/euLidar';
 import { lonLatToUtm } from '../src/core/utm';
 
 const nl = EU_SERVICES.find((s) => s.id === 'nl-ahn')!;
@@ -14,6 +14,9 @@ describe('EU national lidar', () => {
     expect(euServicesAt(2.35, 48.85).map((s) => s.id)).toEqual(['fr-ign']);
     expect(euServicesAt(7.0, 51.4).map((s) => s.id)).toContain('de-nrw');
     expect(euServicesAt(-3.7, 40.4).map((s) => s.id)).toEqual(['es-ign']);
+    expect(euServicesAt(4.35, 50.85).map((s) => s.id)).toContain('be-vl');
+    expect(euServicesAt(7.44, 46.95)[0].id).toBe('ch-alti3d');
+    expect(euServicesAt(14.42, 50.09).map((s) => s.id)).toContain('cz-dmr5g');
     expect(euServicesAt(78, 21)).toEqual([]);
   });
 
@@ -55,5 +58,18 @@ describe('EU national lidar', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('<ExceptionReport/>', { headers: { 'content-type': 'application/xml' } })));
     const g = { w: 4, h: 4, cell: 1, x0: 650000, yTop: 5780000, z: new Float32Array(16) };
     await expect(fetchEuService(nl, g, 31, true)).rejects.toThrow(/error page/);
+  });
+
+  it('lists Swiss tiles, newest per square, at the wanted cell size', async () => {
+    const feats = [
+      { id: 'swissalti3d_2019_2600-1199', assets: { a: { href: 'https://x/swissalti3d_2019_2600-1199_0.5_2056_5728.tif', 'eo:gsd': 0.5 }, b: { href: 'https://x/swissalti3d_2019_2600-1199_2_2056_5728.tif', 'eo:gsd': 2 } } },
+      { id: 'swissalti3d_2023_2600-1199', assets: { a: { href: 'https://x/new_0.5_2056_5728.tif', 'eo:gsd': 0.5 } } },
+      { id: 'swissalti3d_2021_2601-1199', assets: { a: { href: 'https://x/e_0.5_2056_5728.tif', 'eo:gsd': 0.5 }, z: { href: 'https://x/e.xyz.zip' } } },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: feats }), { headers: { 'content-type': 'application/geo+json' } })));
+    const t = await swissTiles(2600500, 1199500, 2601500, 1199900, 1);
+    expect(t).toHaveLength(2);
+    expect(t.find((x) => x.x0 === 2600000)).toMatchObject({ href: 'https://x/new_0.5_2056_5728.tif', y0: 1199000, y1: 1200000 });
+    expect(t.find((x) => x.x0 === 2601000)?.href).toBe('https://x/e_0.5_2056_5728.tif');
   });
 });
