@@ -17,6 +17,8 @@ import type { Plane } from './core/plane';
 import { sectionIds } from './core/sections';
 import { stakeGrid, stakesCsv } from './core/stakes';
 import { averageFix, compass, findStake, shotsCsv, Fix, Shot } from './core/fieldMode';
+import { FIX_LABEL, GnssFix, receiverGround } from './core/nmea';
+import { connectReceiver, receiverSupport, ReceiverLink, Transport } from './core/receiver';
 import { haulEstimate, haulCost } from './core/haul';
 import { fetchSoil, textureClass, suggestedRatio, Texture, TEXTURE_CLASSES } from './core/soil';
 import { asciiGrid, landXml, laserSheet } from './core/machine';
@@ -118,6 +120,13 @@ function zoneCentres(zone: Int8Array, n: number, w: number) {
   const si = new Float64Array(n), sj = new Float64Array(n), c = new Float64Array(n);
   for (let k = 0; k < zone.length; k++) { const z = zone[k]; if (z < 0) continue; si[z] += k % w; sj[z] += Math.floor(k / w); c[z]++; }
   return Array.from({ length: n }, (_, z) => ({ i: si[z] / Math.max(1, c[z]), j: sj[z] / Math.max(1, c[z]), n: z + 1 }));
+}
+
+/** GPS accuracy in sensible units: cm or hundredths of a foot when it is small. */
+function accText(m: number, U: { sys: string; dist: (m: number) => string }): string {
+  if (!Number.isFinite(m)) return '?';
+  if (U.sys === 'us') return m < 1 ? `${(m / 0.3048).toFixed(2)} ft` : U.dist(m);
+  return m < 1 ? `${Math.max(1, Math.round(m * 100))} cm` : U.dist(m);
 }
 
 export default function App() {
@@ -235,7 +244,7 @@ export default function App() {
   const [share, setShare] = useState<{ url: string; qr: boolean[][] | null; name: string } | null>(null);
   const [smooth, setSmooth] = useState(true);
   useEffect(() => {
-    fixes.current = []; heights.current = [];
+    fixes.current = []; heights.current = []; phoneFix.current = null;
     if (!stakeOn) { setGps(null); setGpsErr(''); return; }
     if (!navigator.geolocation) { setGpsErr('This browser has no GPS access.'); return; }
     try { (navigator as Navigator & { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); } catch { /* optional */ }
@@ -243,6 +252,8 @@ export default function App() {
       (p) => {
         setGpsErr('');
         const fx = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
+        phoneFix.current = fx;
+        if (rcvLiveRef.current) return; // receiver in charge; phone GPS keeps running as the fallback
         const [x, y] = lonLatToUtm(fx.lon, fx.lat, zoneRef.current);
         fixes.current = [...fixes.current.slice(-30), { x, y, acc: fx.acc, t: p.timestamp || Date.now() }];
         if (p.coords.altitude != null) heights.current = [...heights.current.slice(-30), { z: p.coords.altitude, acc: p.coords.altitudeAccuracy ?? NaN, t: p.timestamp || Date.now(), x, y }];
@@ -253,6 +264,60 @@ export default function App() {
     return () => navigator.geolocation.clearWatch(id);
   }, [stakeOn]);
   const zoneRef = useRef(ds.zone); zoneRef.current = ds.zone;
+  // ---- external GNSS / RTK receiver (Bluetooth or USB, NMEA) ----
+  const rcvLink = useRef<ReceiverLink | null>(null);
+  const phoneFix = useRef<{ lat: number; lon: number; acc: number } | null>(null);
+  const [rcvName, setRcvName] = useState('');
+  const [rcvFix, setRcvFix] = useState<GnssFix | null>(null);
+  const rcvAt = useRef(0);
+  const [rcvErr, setRcvErr] = useState('');
+  const [rcvBusy, setRcvBusy] = useState(false);
+  const [rcvOpen, setRcvOpen] = useState(false);
+  const [baud, setBaud] = useState(() => +(localStorage.getItem('tg.rtk.baud') ?? '') || 115200);
+  const [antennaH, setAntennaH] = useState(() => { const v = parseFloat(localStorage.getItem('tg.rtk.antenna') ?? ''); return Number.isFinite(v) ? v : 2; });
+  useEffect(() => { localStorage.setItem('tg.rtk.antenna', String(antennaH)); }, [antennaH]);
+  useEffect(() => { localStorage.setItem('tg.rtk.baud', String(baud)); }, [baud]);
+  /** lidar ground − receiver ground at each spot the user matched; empty = receiver heights not used for cut/fill */
+  const [htMatch, setHtMatch] = useState<number[]>([]);
+  const htShift = htMatch.length ? htMatch.reduce((a, b) => a + b, 0) / htMatch.length : null;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { if (!rcvName) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [rcvName]);
+  const rcvLive = !!rcvName && !!rcvFix && rcvFix.kind !== 'none' && now - rcvAt.current < 3000;
+  const rcvLiveRef = useRef(false);
+  useEffect(() => {
+    if (rcvLiveRef.current !== rcvLive) {
+      fixes.current = []; // don't average phone and receiver fixes together
+      if (!rcvLive) setGps(phoneFix.current); // receiver went quiet: back to the phone's last fix
+    }
+    rcvLiveRef.current = rcvLive;
+  }, [rcvLive]);
+  const linkReceiver = async (t: Transport) => {
+    setRcvErr(''); setRcvBusy(true);
+    try {
+      await rcvLink.current?.close();
+      const link = await connectReceiver(t, (f) => {
+        rcvAt.current = Date.now(); setNow(rcvAt.current);
+        setRcvFix(f);
+        if (f.kind === 'none') return;
+        const [x, y] = lonLatToUtm(f.lon, f.lat, zoneRef.current);
+        if (!rcvLiveRef.current) { rcvLiveRef.current = true; fixes.current = []; }
+        fixes.current = [...fixes.current.slice(-30), { x, y, acc: f.acc, t: Date.now() }];
+        setGps({ lat: f.lat, lon: f.lon, acc: f.acc });
+        setGpsErr('');
+      }, (why) => {
+        rcvLink.current = null; setRcvName(''); setRcvFix(null); rcvLiveRef.current = false; fixes.current = []; setGps(phoneFix.current);
+        if (why) { setRcvErr(why); setMsg(`${why} Back on phone GPS.`); }
+      }, baud);
+      rcvLink.current = link; setRcvName(link.name); setRcvOpen(false);
+      setMsg(`${link.name} linked. Waiting for its first position…`);
+    } catch (e) {
+      const err = e as Error;
+      if (err.name !== 'NotFoundError') setRcvErr(err.message || String(e)); // NotFoundError = user closed the picker
+    } finally { setRcvBusy(false); }
+  };
+  const unlinkReceiver = () => { void rcvLink.current?.close(); };
+  useEffect(() => { if (!stakeOn) { void rcvLink.current?.close(); setHtMatch([]); } }, [stakeOn]);
+  useEffect(() => () => { void rcvLink.current?.close(); }, []);
   useEffect(() => { if (stakeOn && follow && gps) mapRef.current?.panTo([gps.lat, gps.lon], { animate: true }); }, [gps, follow, stakeOn]);
   const [leveeStyle, setLeveeStyle] = useState<'curved' | 'straight'>('curved');
   const [leveeMore, setLeveeMore] = useState(false);
@@ -1593,7 +1658,12 @@ export default function App() {
               const av = smooth ? averageFix(fixes.current) : null;
               const [x, y] = av ? [av.x, av.y] : raw;
               const acc = av ? av.acc : gps.acc;
-              const ground = sample(g, x, y);
+              const lidarZ = sample(g, x, y);
+              const rf = rcvLive ? rcvFix! : null;
+              const rtk = !!rf && (rf.kind === 'rtk-fixed' || rf.kind === 'rtk-float');
+              const rcvZ = rf && Number.isFinite(rf.alt) ? receiverGround(rf, antennaH) : NaN;
+              const useRcvZ = rtk && htShift != null && Number.isFinite(rcvZ);
+              const ground = useRcvZ && !Number.isNaN(lidarZ) ? rcvZ + htShift! : lidarZ;
               const des = design ? sample({ ...g, z: design.surface }, x, y) : NaN;
               const inField = closed && pointInPolygon(x, y, boundary);
               const d = ground - des;
@@ -1601,9 +1671,19 @@ export default function App() {
               const record = () => {
                 const [lon, lat] = utmToLonLat(x, y, ds.zone);
                 const near = stakeInfo ? findStake(stakeInfo.stakes, x, y) : null;
-                const hz = averageHeight(heights.current);
-                setShots((l) => [...l, { n: l.length + 1, t: Date.now(), lat, lon, x, y, acc, ground, design: des, stake: near && near.dist < stakeSpacing / 2 ? near.stake.id : undefined, z: hz?.z, zAcc: hz?.acc }]);
+                // receiver: its own ground height under the pole (antenna removed, not lidar-matched; the progress check finds its own datum shift)
+                const hz = rf && Number.isFinite(rcvZ) ? { z: rcvZ, acc: rf.vacc } : averageHeight(heights.current);
+                setShots((l) => [...l, {
+                  n: l.length + 1, t: Date.now(), lat, lon, x, y, acc, ground, design: des, stake: near && near.dist < stakeSpacing / 2 ? near.stake.id : undefined,
+                  z: hz?.z, zAcc: hz?.acc,
+                  fix: rf ? rf.kind : 'phone', rcvGround: rf && Number.isFinite(rcvZ) ? rcvZ + (htShift ?? 0) : undefined, antenna: rf ? antennaH : undefined, lidar: lidarZ,
+                }]);
               };
+              const matchHere = () => {
+                setHtMatch((l) => [...l, lidarZ - rcvZ]);
+                setMsg(htMatch.length ? `Height matched at ${htMatch.length + 1} spots. Cut/fill now uses the receiver's heights.` : 'Receiver heights matched to the lidar here. Cut/fill now uses the receiver. Match a few more spots across the field to average out lidar error.');
+              };
+              const spread = htMatch.length > 1 ? Math.max(...htMatch) - Math.min(...htMatch) : 0;
               body = <>
                 {!inField || Number.isNaN(ground)
                   ? <div className="so-msg">You are outside the field{centre ? ` · ${U.dist(Math.hypot(x - centre[0], y - centre[1]))} from its centre` : ''}</div>
@@ -1611,7 +1691,18 @@ export default function App() {
                       {Number.isNaN(des) ? <div className="so-big">{U.elev(ground)}</div>
                         : Math.abs(d) < 0.015 ? <div className="so-big ongrade">ON GRADE</div>
                         : <div className={`so-big ${d >= 0 ? 'cut' : 'fill'}`}>{d >= 0 ? 'CUT' : 'FILL'} {U.depth(Math.abs(d))}</div>}
-                      <div className="so-row"><span>Ground <b>{U.elev(ground)}</b></span>{!Number.isNaN(des) && <span>Design <b>{U.elev(des)}</b></span>}</div>
+                      <div className="so-row"><span>{useRcvZ ? 'Ground (receiver)' : 'Ground'} <b>{U.elev(ground)}</b></span>{!Number.isNaN(des) && <span>Design <b>{U.elev(des)}</b></span>}</div>
+                      {rtk && Number.isFinite(rcvZ) && (
+                        <div className="so-ht">
+                          {useRcvZ
+                            ? <span>Heights from receiver, matched at {htMatch.length} spot{htMatch.length > 1 ? 's' : ''}{htMatch.length > 1 ? ` (spread ${accText(spread, U)})` : ''} · lidar here {U.elev(lidarZ)}</span>
+                            : <span>Cut/fill uses lidar (±10 cm or so). Match the receiver to it on flat, untouched ground to grade from the receiver.</span>}
+                          <span className="row">
+                            <button disabled={rf!.kind !== 'rtk-fixed'} title={rf!.kind !== 'rtk-fixed' ? 'Wait for RTK fixed' : 'Use this spot to tie receiver heights to the lidar'} onClick={matchHere}>{useRcvZ ? 'Match here too' : 'Match heights here'}</button>
+                            {useRcvZ && <button className="link" onClick={() => setHtMatch([])}>Use lidar</button>}
+                          </span>
+                        </div>
+                      )}
                     </>}
                 {tgt && (
                   <div className="so-nav">
@@ -1640,13 +1731,50 @@ export default function App() {
                 )}
                 {body}
                 <div className="so-foot">
-                  <span>{gps ? `GPS ±${U.dist(gps.acc)}${smooth && fixes.current.length > 1 ? ' · averaged' : ''}${gps.acc > 5 ? ' · phone GPS: find spots, not set grade' : ''}${heights.current.length ? ` · height ±${U.depth(averageHeight(heights.current)?.acc ?? NaN)}` : ' · no height'}` : ''}</span>
+                  <span>{gps ? <>
+                    {rcvLive && rcvFix ? <b className={`fixq fix-${rcvFix.kind}`}>{FIX_LABEL[rcvFix.kind]}</b> : <b className={`fixq ${gps.acc <= 0.1 ? 'fix-rtk-fixed' : 'fix-phone'}`}>{rcvName ? 'Phone GPS (receiver silent)' : gps.acc <= 0.1 ? 'External GPS' : 'Phone GPS'}</b>}
+                    {` ±${accText(rcvLive && rcvFix ? rcvFix.acc : gps.acc, U)}`}
+                    {rcvLive && rcvFix ? ` · ${rcvFix.sats} sats${Number.isFinite(rcvFix.age) ? ` · corr ${rcvFix.age.toFixed(0)} s` : ''}` : ''}
+                    {smooth && fixes.current.length > 1 ? ' · averaged' : ''}
+                    {!rcvLive && gps.acc > 5 ? ' · find spots, not set grade' : ''}
+                    {rcvLive && rcvFix && rcvFix.kind === 'rtk-float' ? ' · float: not grade-ready yet' : ''}
+                    {rcvLive && rcvFix && rcvFix.kind !== 'rtk-fixed' && rcvFix.kind !== 'rtk-float' ? ' · no RTK corrections' : ''}
+                    {!rcvLive ? (heights.current.length ? ` · height ±${accText(averageHeight(heights.current)?.acc ?? NaN, U)}` : ' · no height') : ''}
+                  </> : ''}</span>
                   <span className="row">
                     <label><input type="checkbox" checked={smooth} onChange={(e) => setSmooth(e.target.checked)} /> Average</label>
                     <label><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow</label>
+                    <button className="link" onClick={() => setRcvOpen((v) => !v)} aria-expanded={rcvOpen}>{rcvName ? 'Receiver ▾' : 'RTK receiver ▸'}</button>
                     <button className="link" onClick={() => setStakeOn(false)}>Stop</button>
                   </span>
                 </div>
+                {rcvOpen && (() => {
+                  const sup = receiverSupport();
+                  const toM = (v: number) => (U.sys === 'us' ? v * 0.3048 : v);
+                  const fromM = (m: number) => (U.sys === 'us' ? m / 0.3048 : m);
+                  return (
+                    <div className="rcv-panel">
+                      {rcvName ? (
+                        <div className="row-sb">
+                          <span><b>{rcvName}</b>{rcvFix ? <> · {FIX_LABEL[rcvFix.kind]}{rcvFix.kind !== 'none' && ` ±${accText(rcvFix.acc, U)} · ${rcvFix.sats} sats${rcvFix.fromGst ? '' : ' (est.)'}`}</> : ' · no data yet'}</span>
+                          <button onClick={unlinkReceiver}>Disconnect</button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="row2">
+                            <button className="primary" disabled={rcvBusy || !sup.serial} onClick={() => linkReceiver('serial')} title="Emlid Reach and most receivers: pair it in the phone's Bluetooth settings first. Also USB on a laptop.">Bluetooth / USB</button>
+                            <button disabled={rcvBusy || !sup.ble} onClick={() => linkReceiver('ble')} title="Receivers with a Bluetooth LE serial bridge (e.g. ArduSimple BT/BLE)">Bluetooth LE</button>
+                          </div>
+                          {!sup.serial && !sup.ble && <p className="small warn-text">This browser can't talk to a receiver directly (Safari and iPhone can't). Use Chrome on Android or a laptop, or let the receiver's app feed the phone's location (Android mock location); it then shows here as External GPS.</p>}
+                          <label className="small">USB baud <select value={baud} onChange={(e) => setBaud(+e.target.value)}>{[9600, 38400, 57600, 115200, 230400, 460800].map((b) => <option key={b} value={b}>{b}</option>)}</select></label>
+                        </>
+                      )}
+                      <label className="small">Antenna height (ground to antenna phase centre) <input type="number" step={U.sys === 'us' ? 0.01 : 0.001} min={0} max={10} value={+fromM(antennaH).toFixed(3)} onChange={(e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v) && v >= 0) setAntennaH(toM(v)); }} /> {U.sys === 'us' ? 'ft' : 'm'}</label>
+                      {rcvErr && <p className="small warn-text">{rcvErr}</p>}
+                      <p className="small muted">The receiver needs its own RTK corrections (base station, NTRIP in its app, or LoRa). Set it to send NMEA GGA (and GST for real accuracy figures) at 1–10 Hz. If it drops, field mode goes back to phone GPS.</p>
+                    </div>
+                  );
+                })()}
               </div>
             );
           })()}
