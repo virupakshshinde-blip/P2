@@ -47,7 +47,7 @@ interface Dataset {
   g: Grid;
   epsg: number;
   zone: number;
-  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey' | 'upload';
+  source: 'sample' | '3dep' | 'hrdem' | 'eu' | 'global' | 'survey' | 'upload';
   lidar: LidarInfo | null;
   key: string;
 }
@@ -426,6 +426,7 @@ export default function App() {
 
   const warn = ds.source === 'survey' || ds.source === 'upload' ? null
     : ds.source === 'global' ? { years: NaN, level: 'very-old' as const, message: 'Worldwide terrain, not lidar (mostly 30 m, heights good to a few metres). Fine for a first look; do not price earthwork from it. Import a survey.' }
+    : ds.source === 'eu' ? { years: NaN, level: 'old' as const, message: `${ds.lidar?.project ?? 'National lidar'}. Flight dates vary by area and are not read here; check the national portal for the survey year before trusting volumes.` }
     : ds.source === 'hrdem' ? { years: NaN, level: 'old' as const, message: 'NRCan HRDEM 1 m lidar. Flight dates vary by project and are not read here; check the CanElevation index before trusting volumes.' }
     : ageWarning(ds.lidar);
   const centre: Pt | null = closed ? [boundary.reduce((s, p) => s + p[0], 0) / boundary.length, boundary.reduce((s, p) => s + p[1], 0) / boundary.length] : null;
@@ -470,7 +471,7 @@ export default function App() {
   const pendingName = useRef('');
 
   /** Download elevation for the field as drawn and make it the current dataset. `only` limits the sources tried. */
-  async function loadLive(name?: string, only?: ('3dep' | 'hrdem' | 'global')[]): Promise<boolean> {
+  async function loadLive(name?: string, only?: ('3dep' | 'hrdem' | 'eu' | 'global')[]): Promise<boolean> {
     const ring0 = bRef.current, zone0 = dsRef.current.zone;
     if (ring0.length < 3 || loadingRef.current) return false;
     const key = ringKey(ring0);
@@ -520,7 +521,7 @@ export default function App() {
     if (!needLoad || busy || loadingRef.current || tried.current.has(bKey)) return;
     loadLive(pendingName.current || undefined).then(() => { pendingName.current = ''; });
   }, [needLoad, bKey, busy]);
-  const retryLoad = (only?: ('3dep' | 'hrdem' | 'global')[]) => { tried.current.delete(bKey); loadLive(pendingName.current || undefined, only); };
+  const retryLoad = (only?: ('3dep' | 'hrdem' | 'eu' | 'global')[]) => { tried.current.delete(bKey); loadLive(pendingName.current || undefined, only); };
 
   function finishBoundary() {
     setMode('none');
