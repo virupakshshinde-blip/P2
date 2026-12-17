@@ -7,7 +7,7 @@ export interface QualityItem { label: string; value: string; level: Level; note?
 export interface Quality { rating: 'Good' | 'Fair' | 'Poor'; items: QualityItem[]; advice: string }
 
 export interface QualityInput {
-  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey' | 'upload';
+  source: 'sample' | '3dep' | 'hrdem' | 'eu' | 'global' | 'survey' | 'upload';
   lidar: LidarInfo | null;
   inUs: boolean; // field centre inside 3DEP coverage
   cell: number; // m
@@ -23,7 +23,7 @@ export interface QualityInput {
 export function dataQuality(q: QualityInput): Quality {
   const items: QualityItem[] = [];
   const src = {
-    sample: 'USGS 3DEP lidar (built-in sample)', '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', upload: 'Your own elevation file',
+    sample: 'USGS 3DEP lidar (built-in sample)', '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', eu: 'National lidar (Europe)', upload: 'Your own elevation file',
     global: 'Worldwide terrain, not lidar', survey: 'Your survey points',
   }[q.source];
   const fellBack = q.source === 'global' && q.inUs;
@@ -43,8 +43,8 @@ export function dataQuality(q: QualityInput): Quality {
     const r = QL_RMSE[ql] ?? QL_RMSE.Unknown;
     items.push({ label: 'Accuracy class', value: `${ql} · about ±${q.fmtDepth(r)} vertical`, level: ql === 'QL 0' || ql === 'QL 1' ? 'ok' : ql === 'QL 2' ? 'ok' : 'warn',
       note: ql === 'Unknown' || ql === 'QL 3' ? 'Lower-grade lidar: small cuts and fills are within its error.' : undefined });
-  } else if (q.source === 'hrdem') {
-    items.push({ label: 'Flown', value: 'varies by project (not read here)', level: 'warn', note: 'Check the CanElevation index for the flight year.' });
+  } else if (q.source === 'hrdem' || q.source === 'eu') {
+    items.push({ label: 'Flown', value: 'varies by project (not read here)', level: 'warn', note: q.source === 'eu' ? 'Check the national mapping portal for the flight year.' : 'Check the CanElevation index for the flight year.' });
   } else if (q.source === 'upload') {
     items.push({ label: 'Accuracy class', value: q.cell >= 10 ? `satellite DEM · about ±${q.fmtDepth(q.rmse)}` : `about ±${q.fmtDepth(q.rmse)} (set from the cell size)`, level: q.cell >= 10 ? 'bad' : 'ok', note: 'A drone DEM with ground control is usually about ±5 cm; a satellite DEM is metres.' });
   } else if (q.source === 'survey') {
