@@ -416,4 +416,25 @@ button.big{min-height:40px}
   .so-row b{white-space:nowrap}
 }
 .app.staking .br-stack,.app.staking .readout,.app.staking .op-pill{display:none}
+
+/* floating toolbar pinned to the left edge */
+.lbar{position:fixed;left:10px;top:50%;transform:translateY(-50%);z-index:850;display:flex;flex-direction:column;gap:4px;padding:6px;background:#1b1f1ef2;backdrop-filter:blur(8px);border:1px solid var(--ln);border-radius:12px;box-shadow:0 10px 30px #0009}
+.lbar button{width:40px;height:40px;min-height:0;padding:0;display:grid;place-items:center;border:0;border-radius:8px;background:transparent;color:#c9d1cf;font-size:18px;line-height:1}
+.lbar button:hover:not(:disabled){background:#ffffff12;color:#fff}
+.lbar button.on{background:var(--g);color:var(--g-ink)}
+.lbar button:disabled{opacity:.35;cursor:not-allowed}
+.lbar i{height:1px;margin:2px 4px;background:var(--ln)}
+.app.csx .csx-panel{left:72px}
+.app.csx .profile-strip{left:382px}
+.app.csx.collapsed .profile-strip{left:72px}
+@media(max-width:820px){
+  .lbar{top:10px;transform:none;padding:4px}
+  .lbar button{width:36px;height:36px;font-size:16px}
+  .app.csx .csx-panel{left:0}
+  .app.csx .profile-strip,.app.csx.collapsed .profile-strip{left:58px}
+}
 .field-go{min-height:40px;border-radius:999px;padding:0 16px;box-shadow:0 6px 18px #0008}
+.lbar.moved{transform:none}
+.lbar .lbar-grip{height:18px;cursor:grab;touch-action:none;font-size:14px;color:#8a9592}
+.lbar .lbar-grip:active{cursor:grabbing}
+@media(max-width:820px){.lbar.moved{transform:none}}

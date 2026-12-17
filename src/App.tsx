@@ -118,6 +118,7 @@ export default function App() {
   const [stripAxis, setStripAxis] = useState<'ns' | 'ew'>('ns');
   const [mode, setMode] = useState<DrawMode>('none');
   const [tab, setTab] = useState<'map' | '3d'>('map');
+  const [barPos, setBarPos] = useState<{ x: number; y: number } | null>(() => { try { const v = JSON.parse(localStorage.getItem('tg.toolbar.pos') ?? 'null'); return v && typeof v.x === 'number' && typeof v.y === 'number' ? { x: Math.min(v.x, window.innerWidth - 60), y: Math.min(v.y, window.innerHeight - 100) } : null; } catch { return null; } });
   const [basemap, setBasemap] = useState<Basemap>('esri');
   const [opacity, setOpacity] = useState(0.85);
   const [interval, setIntervalM] = useState(0.06096);
@@ -860,6 +861,37 @@ export default function App() {
             edits={fieldTab === 'drainage' ? edits : []} well={fieldTab === 'levees' ? well : null} onMap={(m) => { mapRef.current = m; }}
           />
 
+          <nav className={`lbar ${barPos ? 'moved' : ''}`} aria-label="Toolbar" style={barPos ? { left: barPos.x, top: barPos.y } : undefined}>
+            <button className="lbar-grip" title="Drag to move the toolbar (double-click to put it back)" aria-label="Move toolbar"
+              onDoubleClick={() => { setBarPos(null); localStorage.removeItem('tg.toolbar.pos'); }}
+              onPointerDown={(e) => {
+                const nav = (e.currentTarget.parentElement as HTMLElement); const r = nav.getBoundingClientRect();
+                const dx = e.clientX - r.left, dy = e.clientY - r.top; e.currentTarget.setPointerCapture(e.pointerId);
+                const move = (ev: PointerEvent) => {
+                  const x = Math.max(0, Math.min(window.innerWidth - r.width, ev.clientX - dx));
+                  const y = Math.max(0, Math.min(window.innerHeight - r.height, ev.clientY - dy));
+                  setBarPos({ x, y });
+                };
+                const up = (ev: PointerEvent) => {
+                  window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+                  const x = Math.max(0, Math.min(window.innerWidth - r.width, ev.clientX - dx));
+                  const y = Math.max(0, Math.min(window.innerHeight - r.height, ev.clientY - dy));
+                  localStorage.setItem('tg.toolbar.pos', JSON.stringify({ x, y }));
+                };
+                window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+              }}>⠿</button>
+            <button className={!collapsed ? 'on' : ''} title={collapsed ? 'Show panel' : 'Hide panel'} aria-label={collapsed ? 'Show panel' : 'Hide panel'} onClick={() => setCollapsed(!collapsed)}>☰</button>
+            <i />
+            <button className={mode === 'boundary' ? 'on' : ''} title="Draw field area" aria-label="Draw field area" onClick={() => { setCollapsed(false); setBoundary([]); setSectionLines([]); setMode('boundary'); setMsg(''); }}>⬚</button>
+            <button className={mode === 'profile' ? 'on' : ''} title="Draw elevation profile" aria-label="Draw elevation profile" onClick={() => { addingProfile.current = false; setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); }}>⟋</button>
+            <i />
+            {([['cutfill', '◩', 'Cut / fill'], ['drainage', '≋', 'Drainage'], ['levees', '⌇', 'Levees'], ['pond', '◍', 'Pond'], ['tile', '▦', 'Tile']] as const).map(([t, ic, name]) => (
+              <button key={t} disabled={!closed} className={closed && fieldTab === t ? 'on' : ''} title={closed ? name : `${name} (draw a field first)`} aria-label={name} onClick={() => { goTab(t); setCollapsed(false); }}>{ic}</button>
+            ))}
+            <i />
+            <button disabled={!fieldOk} title="View in 3D" aria-label="View in 3D" onClick={() => setTab('3d')}>⬡</button>
+            <button disabled={!fieldOk} className={legendOpen ? 'on' : ''} title="Legend" aria-label="Legend" onClick={() => setLegendOpen(!legendOpen)}>◧</button>
+          </nav>
           <aside className={`csx-panel ${collapsed ? 'hide' : ''}`} aria-label="Controls">
             <div className="csx-head">
               <span className="logo" aria-hidden>TG</span><b>TerraGrade</b><span className="muted small">field grading</span>
@@ -1308,7 +1340,6 @@ export default function App() {
               {msg && <div className="note-msg" role="status">{msg} <button className="link" onClick={() => setMsg('')}>OK</button></div>}
             </div>
           </aside>
-          {collapsed && <button className="csx-open" onClick={() => setCollapsed(false)}><span className="logo" aria-hidden>TG</span> ›</button>}
 
           {fieldOk && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : multiBest && design ? `${design.n} sections, each its own plane` : undefined} />}
           {fieldOk && !legendOpen && <button className="legend-open" onClick={() => setLegendOpen(true)}>Legend ‹</button>}
