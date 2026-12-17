@@ -844,6 +844,19 @@ export default function App() {
             edits={fieldTab === 'drainage' ? edits : []} well={fieldTab === 'levees' ? well : null} onMap={(m) => { mapRef.current = m; }}
           />
 
+          <nav className="lbar" aria-label="Toolbar">
+            <button className={!collapsed ? 'on' : ''} title={collapsed ? 'Show panel' : 'Hide panel'} aria-label={collapsed ? 'Show panel' : 'Hide panel'} onClick={() => setCollapsed(!collapsed)}>☰</button>
+            <i />
+            <button className={mode === 'boundary' ? 'on' : ''} title="Draw field area" aria-label="Draw field area" onClick={() => { setCollapsed(false); setBoundary([]); setSectionLines([]); setMode('boundary'); setMsg(''); }}>⬚</button>
+            <button className={mode === 'profile' ? 'on' : ''} title="Draw elevation profile" aria-label="Draw elevation profile" onClick={() => { addingProfile.current = false; setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); }}>⟋</button>
+            <i />
+            {([['cutfill', '◩', 'Cut / fill'], ['drainage', '≋', 'Drainage'], ['levees', '⌇', 'Levees'], ['pond', '◍', 'Pond'], ['tile', '▦', 'Tile']] as const).map(([t, ic, name]) => (
+              <button key={t} disabled={!closed} className={closed && fieldTab === t ? 'on' : ''} title={closed ? name : `${name} (draw a field first)`} aria-label={name} onClick={() => { goTab(t); setCollapsed(false); }}>{ic}</button>
+            ))}
+            <i />
+            <button disabled={!fieldOk} title="View in 3D" aria-label="View in 3D" onClick={() => setTab('3d')}>⬡</button>
+            <button disabled={!fieldOk} className={legendOpen ? 'on' : ''} title="Legend" aria-label="Legend" onClick={() => setLegendOpen(!legendOpen)}>◧</button>
+          </nav>
           <aside className={`csx-panel ${collapsed ? 'hide' : ''}`} aria-label="Controls">
             <div className="csx-head">
               <span className="logo" aria-hidden>TG</span><b>TerraGrade</b><span className="muted small">field grading</span>
@@ -1292,7 +1305,6 @@ export default function App() {
               {msg && <div className="note-msg" role="status">{msg} <button className="link" onClick={() => setMsg('')}>OK</button></div>}
             </div>
           </aside>
-          {collapsed && <button className="csx-open" onClick={() => setCollapsed(false)}><span className="logo" aria-hidden>TG</span> ›</button>}
 
           {fieldOk && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : multiBest && design ? `${design.n} sections, each its own plane` : undefined} />}
           {fieldOk && !legendOpen && <button className="legend-open" onClick={() => setLegendOpen(true)}>Legend ‹</button>}
