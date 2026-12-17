@@ -6,6 +6,8 @@ import type { Units } from '../core/units';
 /** Render the field (analysis image + boundary + sections + stakes) to a PNG data URL for the report. */
 export function fieldSnapshot(o: {
   g: Grid; img: ImageData; boundary: Pt[]; edges: Segment[]; stakes: Stake[]; units: Units; sectionLabels: { i: number; j: number; n: number }[]; width?: number;
+  /** Measured points drawn on top, in UTM metres, each with its own colour. */
+  dots?: { x: number; y: number; color: string }[];
 }): string | null {
   const { g, boundary } = o;
   if (boundary.length < 3) return null;
@@ -48,6 +50,11 @@ export function fieldSnapshot(o: {
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.strokeText(t, x, y - 11);
       ctx.fillStyle = st.cut > 0 ? '#8f2a18' : '#174e8c'; ctx.fillText(t, x, y - 11);
     }
+  }
+  for (const d of o.dots ?? []) {
+    const [x, y] = P((d.x - g.x0) / g.cell, (g.yTop - d.y) / g.cell);
+    ctx.lineWidth = Math.max(2, W / 600); ctx.strokeStyle = '#ffffff'; ctx.fillStyle = d.color;
+    ctx.beginPath(); ctx.arc(x, y, Math.max(6, W / 140), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   }
   // section numbers
   ctx.font = '700 26px Helvetica, Arial, sans-serif';

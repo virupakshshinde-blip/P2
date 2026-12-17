@@ -80,6 +80,8 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   stakeSpacing: number;
   showStakes: boolean;
   surveyPts: Pt[];
+  /** As-built points of a progress check, coloured by what is left there. */
+  checkPts?: { pt: Pt; color: string; label: string }[];
   units: Units;
   mode: DrawMode;
   onBoundary: (b: Pt[]) => void;
@@ -503,6 +505,7 @@ export function MapView(p: MapViewProps) {
       L.polyline(draft.map(toLL), { color: '#ffffff', weight: 2.5, dashArray: '6 5' }).addTo(v);
       draft.forEach((q, n) => L.marker(toLL(q), { interactive: false, icon: L.divIcon({ className: 'vnum', html: String(n + 1), iconSize: [18, 18] }) }).addTo(v));
     }
+    for (const q of p.checkPts ?? []) L.circleMarker(toLL(q.pt), { radius: 5, color: '#ffffff', weight: 1.5, fillColor: q.color, fillOpacity: 1 }).bindTooltip(q.label, { direction: 'top' }).addTo(v);
     for (const q of p.surveyPts) L.circleMarker(toLL(q), { radius: 3, color: '#14161a', weight: 1, fillColor: '#ffcf33', fillOpacity: 1, interactive: false }).addTo(v);
     for (const a of p.fallArrows ?? [])
       L.marker(toLL(a.pt), { interactive: false, icon: L.divIcon({ className: 'fall-arrow', iconSize: [0, 0], html: `<svg width="44" height="44" viewBox="-22 -22 44 44" style="transform:rotate(${a.hdg}deg)"><path d="M0,-19 L9,-5 L3,-5 L3,17 L-3,17 L-3,-5 L-9,-5 Z" fill="#fff" stroke="#141817" stroke-width="2" stroke-linejoin="round"/></svg><span>${a.label}</span>` }) }).addTo(v);
@@ -512,7 +515,7 @@ export function MapView(p: MapViewProps) {
         const x = p.g.x0 + (pd.ci + 0.5) * p.g.cell, y = p.g.yTop - (pd.cj + 0.5) * p.g.cell;
         L.marker(toLL([x, y]), { interactive: false, icon: L.divIcon({ className: 'pond-tag', html: `P${n + 1}`, iconSize: [26, 16] }) }).addTo(v);
       });
-  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing, p.tileMain, p.tileRuns, p.tileOutlets, p.edits, p.well, pins, p.units, p.outlets, p.flowAnim, p.fallArrows, p.tileArrows, p.tileNoTile]);
+  }, [p.boundary, p.sectionLines, draft, p.mode, p.surveyPts, p.checkPts, p.zone, p.ponds, p.showFlow, p.g, p.levees, p.profileLine, p.pondLine, p.pondRing, p.tileMain, p.tileRuns, p.tileOutlets, p.edits, p.well, pins, p.units, p.outlets, p.flowAnim, p.fallArrows, p.tileArrows, p.tileNoTile]);
 
   // "Flow": specks of water running down the flow directions, gathering in channels and stopping in low spots
   useEffect(() => {

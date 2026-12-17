@@ -488,3 +488,10 @@ button.big{min-height:40px}
 .leaflet-tooltip.farm-lbl.hi{border-color:var(--accent)}
 .leaflet-tooltip.farm-lbl::before{display:none}
 @media(max-width:820px){.farm{left:10px;right:10px;bottom:10px;max-height:60vh;z-index:860}.farm-table td.nm>span{max-width:140px}}
+/* progress check */
+.prog{display:flex;flex-direction:column;gap:6px;padding:6px 0 4px;border-top:1px solid var(--ln);margin-top:2px}
+.prog .tool-file{justify-content:center}
+.prog-big{display:flex;align-items:baseline;gap:8px}
+.prog-big b{font-size:26px;color:var(--accent,#f2a93b)}
+.prog-big span{font-size:12px;color:var(--muted)}
+.legend-card i.dot{display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid #fff;vertical-align:-1px;margin:0 2px 0 6px}

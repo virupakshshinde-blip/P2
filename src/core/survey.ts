@@ -14,7 +14,7 @@ export interface ParsedSurvey {
 
 const XN = ['x', 'e', 'east', 'easting', 'lon', 'long', 'longitude'];
 const YN = ['y', 'n', 'north', 'northing', 'lat', 'latitude'];
-const ZN = ['z', 'elev', 'elevation', 'h', 'height', 'alt', 'altitude'];
+const ZN = ['z', 'elev', 'elevation', 'h', 'height', 'alt', 'altitude', 'z_m', 'elev_m', 'elevation_m', 'measured_z_m', 'asbuilt_m'];
 
 /** Parse CSV/TSV text of x,y,z points. Header optional; extra columns (point id, code) are tolerated. */
 export function parseSurveyCsv(text: string, zScale = 1): ParsedSurvey {
@@ -30,6 +30,9 @@ export function parseSurveyCsv(text: string, zScale = 1): ParsedSurvey {
       return k >= 0 ? k : d;
     };
     xi = find(XN, 0); yi = find(YN, 1); zi = find(ZN, 2);
+    // a lat + lon pair wins over loose names like "n" (a point number in TerraGrade's own field CSV)
+    const la = head.findIndex((c) => c === 'lat' || c === 'latitude'), lo = head.findIndex((c) => ['lon', 'long', 'longitude'].includes(c));
+    if (la >= 0 && lo >= 0) { xi = lo; yi = la; }
     // "lat,lon" order in header: x should be lon
     start = 1;
   } else {
