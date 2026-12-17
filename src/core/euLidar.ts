@@ -7,6 +7,7 @@ import { fromArrayBuffer, fromUrl } from 'geotiff';
 import type { Grid } from './grid';
 import { fetchWithTimeout } from './threedep';
 import { utmToLonLat } from './utm';
+import { openTiff, PROXY_URL, viaProxy } from './proxy';
 
 export interface EuService {
   id: string;
@@ -26,6 +27,8 @@ export interface EuService {
   sampler?: (x0: number, y0: number, x1: number, y1: number) => Promise<Sampler>;
   /** Biggest image the service hands out in one request. */
   maxPx: number;
+  /** Only reachable through TerraGrade's terrain proxy (the service needs a key); skipped when no proxy is set up. */
+  needsProxy?: boolean;
 }
 
 const UTM = (zone: number) => `+proj=utm +zone=${zone} +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs`;
@@ -44,6 +47,12 @@ const LV95 = '+proj=somerc +lat_0=46.9524055555556 +lon_0=7.43958333333333 +k_0=
 const NZTM = '+proj=tmerc +lat_0=0 +lon_0=173 +k=0.9996 +x_0=1600000 +y_0=10000000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs';
 const ALBERS_AU = '+proj=aea +lat_0=0 +lon_0=132 +lat_1=-18 +lat_2=-36 +x_0=0 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs';
 const MERC = 'EPSG:3857';
+/** OSGB36 / British National Grid, with the standard 7-parameter shift (good to a couple of metres; OSTN15 is finer). */
+const BNG = '+proj=tmerc +lat_0=49 +lon_0=-2 +k=0.9996012717 +x_0=400000 +y_0=-100000 +ellps=airy +towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489 +units=m +no_defs';
+export const EA_WCS = 'https://environment.data.gov.uk/spatialdata/lidar-composite-digital-terrain-model-dtm-1m/wcs';
+export const EA_COVERAGE = '13787b9a-26a4-4775-8523-806d13af58fc__Lidar_Composite_Elevation_DTM_1m';
+/** Rough box round England. The composite covers England only; in Wales or Scotland it answers with no data and the loader moves on. */
+export const inEngland = (lon: number, lat: number) => lat > 49.85 && lat < 55.82 && lon > -5.8 && lon < 1.8;
 
 export const NZ_DEM = 'https://nz-elevation.s3.ap-southeast-2.amazonaws.com/new-zealand/new-zealand/dem_1m/2193';
 const TOPO50_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -181,14 +190,27 @@ export const EU_SERVICES: EuService[] = [
     url: (x0, y0, x1, y1, w, h) => `https://services.ga.gov.au/gis/services/DEM_LiDAR_5m_2025/MapServer/WCSServer?SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCoverage&COVERAGE=1&CRS=EPSG:3577&RESPONSE_CRS=EPSG:3577&BBOX=${f(x0)},${f(y0)},${f(x1)},${f(y1)}&WIDTH=${w}&HEIGHT=${h}&FORMAT=GeoTIFF`,
   },
   {
+    // The EA service doesn't let browsers in (no CORS), so it is read through the proxy.
+    id: 'uk-ea', country: 'England', label: 'Environment Agency 1 m lidar composite DTM', res: 1, crs: BNG, maxPx: 2000, needsProxy: true,
+    covers: inEngland,
+    url: (x0, y0, x1, y1) => viaProxy(`${EA_WCS}?service=WCS&version=2.0.1&request=GetCoverage&coverageId=${EA_COVERAGE}&format=image/tiff&subset=E(${f(x0)},${f(x1)})&subset=N(${f(y0)},${f(y1)})`),
+  },
+  {
+    // Danish elevation model (DHM/Terræn, 0.4 m lidar), asked for at 1 m. Dataforsyningen needs a token, which lives on the proxy.
+    id: 'dk-dhm', country: 'Denmark', label: 'DHM/Terræn 0.4 m lidar DTM (Klimadatastyrelsen)', res: 1, crs: UTM(32), maxPx: 2000, needsProxy: true,
+    covers: (lon, lat) => lat > 54.5 && lat < 57.8 && lon > 8 && lon < 12.7 || (lat > 54.95 && lat < 55.35 && lon > 14.65 && lon < 15.2),
+    url: (x0, y0, x1, y1, w, h) => `${PROXY_URL}/dk?bbox=${f(x0)},${f(y0)},${f(x1)},${f(y1)}&w=${w}&h=${h}`,
+  },
+  {
     id: 'es-ign', country: 'Spain', label: 'IGN MDT05 5 m (from PNOA lidar)', res: 5, crs: UTM(30), maxPx: 4000,
     covers: box(-9.4, 35.9, 3.4, 43.9),
     url: (x0, y0, x1, y1) => `https://servicios.idee.es/wcs-inspire/mdt?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage&COVERAGEID=Elevacion25830_5&FORMAT=image/tiff&SUBSET=x(${f(x0)},${f(x1)})&SUBSET=y(${f(y0)},${f(y1)})`,
   },
 ];
 
-/** Services whose country box holds the point, best resolution first. */
-export const euServicesAt = (lon: number, lat: number) => EU_SERVICES.filter((s) => s.covers(lon, lat)).sort((a, b) => a.res - b.res);
+/** Services whose country box holds the point, best resolution first. Key-only services need the proxy. */
+export const euServicesAt = (lon: number, lat: number, proxy = !!PROXY_URL) =>
+  EU_SERVICES.filter((s) => s.covers(lon, lat) && (proxy || !s.needsProxy)).sort((a, b) => a.res - b.res);
 
 export const validHeight = (v: number) => Number.isFinite(v) && v > -500 && v < 9000;
 
@@ -227,7 +249,7 @@ async function tiledSampler(s: EuService, bx0: number, by0: number, bx1: number,
     let t = t0;
     return (async () => {
     let img;
-    try { img = await (await fromUrl(t.href, {})).getImage(0); } catch { return null; } // missing tile (sea, no survey)
+    try { img = await (await openTiff(t.href, (u) => fromUrl(u, {}))).getImage(0); } catch { return null; } // missing tile (sea, no survey)
     const W = img.getWidth(), H = img.getHeight();
     // the file's own georeferencing wins over the nominal tile extent
     try { const [a, b, c, d] = img.getBoundingBox(); if (c > a && d > b) t = { ...t, x0: a, y0: b, x1: c, y1: d }; } catch { /* keep the nominal extent */ }

@@ -1,18 +1,24 @@
 import { fromArrayBuffer } from 'geotiff';
 import type { Grid } from './grid';
+import { fetchWithProxyFallback } from './proxy';
 
 export const THREEDEP_URL = 'https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage';
 
 /** Largest piece asked of the USGS server at once: 512 px answers in about 3 s, 1024 px takes 14 s or times out. */
 export const THREEDEP_BLOCK = 512;
 
-/** fetch with a time limit, so a stalled server turns into a retry instead of a page that waits forever. */
+/**
+ * fetch with a time limit, so a stalled server turns into a retry instead of a page that waits forever. If the
+ * service refuses the browser outright (CORS) and TerraGrade's terrain proxy is set up, it is asked instead.
+ */
 export async function fetchWithTimeout(url: string, ms: number): Promise<Response> {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), ms);
-  try { return await fetch(url, { signal: ctl.signal }); }
-  catch (e) { throw (e as Error).name === 'AbortError' ? new Error(`no answer in ${Math.round(ms / 1000)} s`) : e; }
-  finally { clearTimeout(t); }
+  return fetchWithProxyFallback(url, async (u) => {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), ms);
+    try { return await fetch(u, { signal: ctl.signal }); }
+    catch (e) { throw (e as Error).name === 'AbortError' ? new Error(`no answer in ${Math.round(ms / 1000)} s`) : e; }
+    finally { clearTimeout(t); }
+  });
 }
 
 /** Run jobs with at most `n` in flight. */
