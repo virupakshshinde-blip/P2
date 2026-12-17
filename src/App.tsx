@@ -49,7 +49,11 @@ import { Layer, renderImage, Rendering, RENDERINGS, renderingLayer, shadeArray, 
 
 type FieldTab = 'drainage' | 'cutfill' | 'levees' | 'pond' | 'tile';
 import { fieldSnapshot } from './ui/snapshot';
+import { ProgressPanel, useProgressCheck, STATUS_COLOR } from './ui/ProgressPanel';
+import { progressPdf } from './ui/progressReport';
+import { averageHeight } from './core/progress';
 const NO_EDGES: never[] = [];
+const NO_CHECKS: never[] = [];
 
 interface Dataset {
   name: string;
@@ -230,6 +234,7 @@ export default function App() {
   const [gps, setGps] = useState<{ lat: number; lon: number; acc: number } | null>(null);
   const [gpsErr, setGpsErr] = useState('');
   const fixes = useRef<Fix[]>([]);
+  const heights = useRef<{ z: number; acc: number; t: number; x: number; y: number }[]>([]);
   const [target, setTarget] = useState(''); // stake id to walk to; '' = nearest
   const [shots, setShots] = useState<Shot[]>([]);
   const [follow, setFollow] = useState(true);
@@ -239,7 +244,7 @@ export default function App() {
   const [share, setShare] = useState<{ url: string; qr: boolean[][] | null; name: string } | null>(null);
   const [smooth, setSmooth] = useState(true);
   useEffect(() => {
-    fixes.current = []; phoneFix.current = null;
+    fixes.current = []; heights.current = []; phoneFix.current = null;
     if (!stakeOn) { setGps(null); setGpsErr(''); return; }
     if (!navigator.geolocation) { setGpsErr('This browser has no GPS access.'); return; }
     try { (navigator as Navigator & { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); } catch { /* optional */ }
@@ -251,6 +256,7 @@ export default function App() {
         if (rcvLiveRef.current) return; // receiver in charge; phone GPS keeps running as the fallback
         const [x, y] = lonLatToUtm(fx.lon, fx.lat, zoneRef.current);
         fixes.current = [...fixes.current.slice(-30), { x, y, acc: fx.acc, t: p.timestamp || Date.now() }];
+        if (p.coords.altitude != null) heights.current = [...heights.current.slice(-30), { z: p.coords.altitude, acc: p.coords.altitudeAccuracy ?? NaN, t: p.timestamp || Date.now(), x, y }];
         setGps(fx);
       },
       (e) => setGpsErr(e.code === 1 ? 'Location is blocked. Allow location for this site in your browser settings.' : 'Waiting for a GPS fix…'),
@@ -399,6 +405,13 @@ export default function App() {
   const design = designRes.d;
 
   const cutfill = useMemo(() => (design && mask ? cutFillFromSurface(g, mask, design.surface) : null), [g, mask, design]);
+  const prog = useProgressCheck(g, mask, design?.surface ?? null, ds.key);
+  const [progOpen, setProgOpen] = useState(false);
+  const [progBusy, setProgBusy] = useState(false);
+  const progOnMap = !!prog.result && prog.show && fieldTab === 'cutfill';
+  const checkPts = useMemo(() => (progOnMap ? prog.mapPts.map((q) => ({ pt: q.pt, color: q.color,
+    label: `Point ${q.id ?? ''}: ${Number.isFinite(q.remaining) ? (Math.abs(q.remaining) <= prog.tol ? 'on grade' : `${q.remaining > 0 ? 'fill' : 'cut'} ${U.depth(Math.abs(q.remaining))} left`) : 'outside the field'}` })) : NO_CHECKS),
+  [progOnMap, prog.mapPts, prog.tol, U]);
   const edges = useMemo(() => (design && design.n > 1 ? zoneEdges(design.zone, g.w, g.h) : []), [design, g]);
   const centres = useMemo(() => (design && design.n > 1 ? zoneCentres(design.zone, design.n, g.w) : []), [design, g]);
   const stakeInfo = useMemo(() => (design && fieldOk ? stakeGrid(g, boundary, design.surface, design.zone, stakeSpacing) : null), [design, fieldOk, g, boundary, stakeSpacing]);
@@ -935,6 +948,30 @@ export default function App() {
     await save(`${fileBase}-cut-sheet.pdf`, blob, 'application/pdf');
   }
 
+  async function exportProgressPdf() {
+    const r = prog.result;
+    if (!r || !mask || !design) return;
+    setProgBusy(true);
+    try {
+      const img = renderImage({ g, layer: 'cutfill', shade, mask, zmin: zs.min, zmax: zs.max, cutfill: r.remaining, cfRange, depth: drainage.depth });
+      const jpg = fieldSnapshot({ g, img, boundary, edges, stakes: [], units: U, sectionLabels: [], dots: r.points.map((p) => ({ x: p.x, y: p.y, color: STATUS_COLOR[p.status] })) });
+      const s = r.stats;
+      const zAccs = prog.set?.pts.map((p) => p.zAcc).filter((v): v is number => Number.isFinite(v)).sort((a, b) => a - b) ?? [];
+      const zMed = zAccs.length ? zAccs[Math.floor(zAccs.length / 2)] : NaN;
+      const blob = await progressPdf({
+        fieldName: projectName || ds.name, location: centreLL ? `${centreLL[1].toFixed(5)}, ${centreLL[0].toFixed(5)}` : '', epsg: ds.epsg, units: U,
+        designLabel: designKind === 'optimised' ? 'Optimised surface' : design.n > 1 ? `${design.n} sections, each its own plane` : `Plane, ${fallNow.pct.toFixed(3)}% toward ${fallNow.hdg.toFixed(1)}°`,
+        source: lidarText, result: r,
+        datumNote: prog.datum === 'auto' ? (prog.auto ? `Shifted ${U.depth(prog.auto.offset, true)} to match the lidar at ${prog.auto.n} untouched point${prog.auto.n > 1 ? 's' : ''}.` : 'Asked to match the lidar, but no untouched points were found: used as measured.')
+          : prog.datum === 'manual' ? `Shifted ${U.depth(prog.manual, true)} by hand.` : `Used as measured (${prog.set?.label ?? ''}).`,
+        heightNote: prog.set?.phone && Number.isFinite(zMed) && zMed > 0.1 ? `GPS heights are only good to about ±${U.depth(zMed)}; use an RTK receiver or a survey to judge grade.` : s.coverage < 0.6 ? `Only ${Math.round(s.coverage * 100)}% of the field is near a measured point.` : null,
+        mapJpg: jpg,
+      });
+      await save(`${fileBase}-progress.pdf`, blob, 'application/pdf');
+    } catch (e) { setMsg(`Could not make the progress report (${(e as Error).message}).`); }
+    finally { setProgBusy(false); }
+  }
+
   const sl = design && design.n === 1 && design.planes.length ? slopeSummary(design.planes[0]) : null;
   const fileBase = (projectName || ds.name || 'terragrade').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) || 'terragrade';
   function exportDxf() {
@@ -1067,10 +1104,11 @@ export default function App() {
       {tab === 'map' && (
         <div className="stage">
           <MapView
-            g={g} zone={ds.zone} layer={layer} shade={shade} mask={mask} zmin={lo} zmax={hi} cutfill={cutfill} cfRange={cfRange} depth={drainage.depth}
+            g={g} zone={ds.zone} layer={layer} shade={shade} mask={mask} zmin={lo} zmax={hi} cutfill={progOnMap ? prog.result!.remaining : cutfill} cfRange={cfRange} depth={drainage.depth}
+            checkPts={checkPts}
             slope={slopeShade.slope} basins={sheds?.basin ?? null}
             segs={segs} segsDesign={segsDesign} flowArea={detail === 'coarse' ? 20000 : detail === 'fine' ? 1500 : 6000} drainage={drainage} fallArrows={fallArrows} showFlow={closed && fieldTab === 'drainage'} flowAnim={closed && fieldTab === 'drainage' && flowOn} outlets={closed && fieldTab === 'drainage' && !watershedOn ? outlets.map((o) => ({ pt: [g.x0 + (o.i + 0.5) * g.cell, g.yTop - (o.j + 0.5) * g.cell] as Pt, label: `${U.area(o.area)} ${U.areaUnit}` })) : []} boundary={boundary} sectionLines={fieldTab === 'cutfill' ? sectionLines : []} sectionEdges={fieldTab === 'cutfill' ? edges : NO_EDGES}
-            stakes={stakeInfo?.stakes ?? []} stakeSpacing={stakeSpacing} showStakes={showStakes && fieldTab === 'cutfill'} surveyPts={survey} units={U} mode={mode}
+            stakes={stakeInfo?.stakes ?? []} stakeSpacing={stakeSpacing} showStakes={showStakes && fieldTab === 'cutfill' && !progOnMap} surveyPts={survey} units={U} mode={mode}
             levees={fieldTab === 'levees' ? levees : []} pondLine={fieldTab === 'pond' ? pondLine : []} pondRing={pondType === 'ring'} pondWater={fieldTab === 'pond' ? pondWater : null} onPondLine={(l) => { setPondLine(l); setMode('none'); }}
             tileMain={[]} tileRuns={tile?.runs ?? []} tileOutlets={tile ? tile.outlets?.map((o) => o.pt) ?? [tile.outlet] : []} onTileMain={() => setMode('none')}
             tileArrows={tile?.arrows ?? []} tileNoTile={fieldTab === 'tile' && tilePattern === 'custom' ? tileEdits.noTile ?? [] : []}
@@ -1303,6 +1341,9 @@ export default function App() {
                               <button disabled={!design} onClick={exportShp}>SHP</button>
                             </span></div>
                           {designRes.err && <p className="small warn">{designRes.err}</p>}
+                          <button className="more" aria-expanded={progOpen} onClick={() => setProgOpen(!progOpen)}>{progOpen ? '▾' : '▸'} Progress check (after work){prog.result ? ` · ${Number.isFinite(prog.result.stats.pctAll) ? Math.round(prog.result.stats.pctAll * 100) : '—'}% done` : ''}</button>
+                          {progOpen && design && <ProgressPanel pc={prog} shots={shots} U={U} zone={ds.zone} epsg={ds.epsg} fileBase={fileBase} busy={progBusy}
+                            onMsg={setMsg} onSave={(n, d, t) => save(n, d, t)} onPdf={exportProgressPdf} toLonLat={(x, y) => utmToLonLat(x, y, ds.zone) as [number, number]} />}
                           <button className="more" onClick={() => setCfMore(!cfMore)}>{cfMore ? '▾' : '▸'} More options</button>
                           {cfMore && <div className="extras">          {P('sections', 'Sections', (
             <div className="stack-v">
@@ -1598,7 +1639,7 @@ export default function App() {
               onCsv={() => save('farm-fields.csv', farmCsv(farmRows, U), 'text/csv')}
               onSave={closed ? saveCurrent : null} defaultName={projectName || `Field ${projects.length + 1}`} />
           )}
-          {fieldOk && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : multiBest && design ? `${design.n} sections, each its own plane` : undefined} />}
+          {fieldOk && legendOpen && <LegendCard layer={layer} rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={design} progress={progOnMap ? prog.result!.stats : null} ratio={ratio} fall={fallNow} interval={interval} sheds={sheds?.count ?? 0} onClose={() => setLegendOpen(false)} custom={designKind === 'optimised' && optRes?.r ? `optimised, least fall ${optRes.r.flattestPct.toFixed(2)}%` : multiBest && design ? `${design.n} sections, each its own plane` : undefined} />}
           {fieldOk && !legendOpen && <button className="legend-open" onClick={() => setLegendOpen(true)}>Legend ‹</button>}
           {!fieldOk && lidarOp > 0 && lidarLayerOn && <LegendCard layer="elevation" rendering={rendering} lo={lo} hi={hi} cfRange={cfRange} U={U} design={null} ratio={ratio} fall={fallNow} interval={interval} sheds={0} onClose={() => setLidarOp(0)} />}
 
@@ -1630,8 +1671,11 @@ export default function App() {
               const record = () => {
                 const [lon, lat] = utmToLonLat(x, y, ds.zone);
                 const near = stakeInfo ? findStake(stakeInfo.stakes, x, y) : null;
+                // receiver: its own ground height under the pole (antenna removed, not lidar-matched; the progress check finds its own datum shift)
+                const hz = rf && Number.isFinite(rcvZ) ? { z: rcvZ, acc: rf.vacc } : averageHeight(heights.current);
                 setShots((l) => [...l, {
                   n: l.length + 1, t: Date.now(), lat, lon, x, y, acc, ground, design: des, stake: near && near.dist < stakeSpacing / 2 ? near.stake.id : undefined,
+                  z: hz?.z, zAcc: hz?.acc,
                   fix: rf ? rf.kind : 'phone', rcvGround: rf && Number.isFinite(rcvZ) ? rcvZ + (htShift ?? 0) : undefined, antenna: rf ? antennaH : undefined, lidar: lidarZ,
                 }]);
               };
@@ -1695,6 +1739,7 @@ export default function App() {
                     {!rcvLive && gps.acc > 5 ? ' · find spots, not set grade' : ''}
                     {rcvLive && rcvFix && rcvFix.kind === 'rtk-float' ? ' · float: not grade-ready yet' : ''}
                     {rcvLive && rcvFix && rcvFix.kind !== 'rtk-fixed' && rcvFix.kind !== 'rtk-float' ? ' · no RTK corrections' : ''}
+                    {!rcvLive ? (heights.current.length ? ` · height ±${accText(averageHeight(heights.current)?.acc ?? NaN, U)}` : ' · no height') : ''}
                   </> : ''}</span>
                   <span className="row">
                     <label><input type="checkbox" checked={smooth} onChange={(e) => setSmooth(e.target.checked)} /> Average</label>
@@ -1792,14 +1837,22 @@ export default function App() {
   );
 }
 
-function LegendCard({ layer, rendering, lo, hi, cfRange, U, design, ratio, fall, interval, sheds, onClose, custom }: {
-  layer: Layer; rendering: Rendering; lo: number; hi: number; cfRange: number; U: ReturnType<typeof makeUnits>;
+function LegendCard({ layer, rendering, lo, hi, cfRange, U, design, ratio, fall, interval, sheds, onClose, custom, progress }: {
+  layer: Layer; rendering: Rendering; lo: number; hi: number; cfRange: number; U: ReturnType<typeof makeUnits>; progress?: { remCut: number; remFill: number } | null;
   design: { work: { cut: number; fill: number } } | null; ratio: number; fall: { pct: number; hdg: number }; interval: number; sheds: number; onClose: () => void; custom?: string;
 }) {
   const f = (m: number) => (U.sys === 'us' ? (m / 0.3048).toFixed(1) : m.toFixed(2));
   const unit = U.sys === 'us' ? 'ft' : 'm';
   let body: React.ReactNode;
-  if (layer === 'cutfill' && design) {
+  if (layer === 'cutfill' && progress) {
+    body = (<>
+      <b className="mono">Left: cut {U.vol(progress.remCut)} · fill {U.vol(progress.remFill)} {U.volUnit}</b>
+      <div className="ramp-bar cf" />
+      <div className="row-sb mono small"><span>Fill {f(cfRange)} {unit}</span><span>0</span><span>Cut {f(cfRange)} {unit}</span></div>
+      <div className="small lg-keys"><i className="dot" style={{ background: STATUS_COLOR.ongrade }} /> on grade <i className="dot" style={{ background: STATUS_COLOR.cut }} /> cut left <i className="dot" style={{ background: STATUS_COLOR.fill }} /> fill left <i className="dot" style={{ background: STATUS_COLOR.overcut }} /> past grade</div>
+      <div className="small">Gray: not near a measured point</div>
+    </>);
+  } else if (layer === 'cutfill' && design) {
     body = (<>
       <b className="mono">Cut {U.vol(design.work.cut)} · Fill {U.vol(design.work.fill)} {U.volUnit}</b>
       <div className="ramp-bar cf" />
