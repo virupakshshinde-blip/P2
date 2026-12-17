@@ -15,6 +15,10 @@ const DATA_APIS = [
   'https://elevation.nationalmap.gov', // USGS 3DEP lidar
   'https://index.nationalmap.gov', // lidar dates
   'https://canelevation-dem.s3.ca-central-1.amazonaws.com', // NRCan HRDEM
+  'https://service.pdok.nl', // Netherlands AHN lidar
+  'https://data.geopf.fr', // France IGN lidar
+  'https://www.wcs.nrw.de', // Germany NRW lidar
+  'https://servicios.idee.es', // Spain IGN MDT
   'https://s3.amazonaws.com', // AWS terrain tiles
   'https://rest.isric.org', // SoilGrids
   'https://nominatim.openstreetmap.org', // place search

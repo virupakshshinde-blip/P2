@@ -509,7 +509,8 @@ describe('elevation sources', () => {
     expect(sourceOrder(-90, 35.7)).toEqual(['3dep', 'global']);
     expect(sourceOrder(-80.25, 43.55)).toEqual(['3dep', 'hrdem', 'global']);
     expect(sourceOrder(-106.6, 52.1)).toEqual(['hrdem', 'global']);
-    expect(sourceOrder(1.5, 45)).toEqual(['global']);
+    expect(sourceOrder(1.5, 45)).toEqual(['eu', 'global']);
+    expect(sourceOrder(78, 21)).toEqual(['global']);
   });
   it('decodes Terrarium heights', () => {
     expect(terrariumHeight(128, 0, 0)).toBe(0);

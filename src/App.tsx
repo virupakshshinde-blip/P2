@@ -13,6 +13,7 @@ import { gridCsv, boundaryGeoJson, Summary } from './core/export';
 import { zoneIds, designZones, cutFillFromSurface } from './core/zones';
 import { sectionIds } from './core/sections';
 import { stakeGrid, stakesCsv } from './core/stakes';
+import { averageFix, compass, findStake, shotsCsv, Fix, Shot } from './core/fieldMode';
 import { haulEstimate, haulCost } from './core/haul';
 import { fetchSoil, textureClass, suggestedRatio, Texture, TEXTURE_CLASSES } from './core/soil';
 import { asciiGrid, landXml, laserSheet } from './core/machine';
@@ -47,7 +48,7 @@ interface Dataset {
   g: Grid;
   epsg: number;
   zone: number;
-  source: 'sample' | '3dep' | 'hrdem' | 'global' | 'survey' | 'upload';
+  source: 'sample' | '3dep' | 'hrdem' | 'eu' | 'global' | 'survey' | 'upload';
   lidar: LidarInfo | null;
   key: string;
 }
@@ -117,6 +118,7 @@ export default function App() {
   const [stripAxis, setStripAxis] = useState<'ns' | 'ew'>('ns');
   const [mode, setMode] = useState<DrawMode>('none');
   const [tab, setTab] = useState<'map' | '3d'>('map');
+  const [barPos, setBarPos] = useState<{ x: number; y: number } | null>(() => { try { const v = JSON.parse(localStorage.getItem('tg.toolbar.pos') ?? 'null'); return v && typeof v.x === 'number' && typeof v.y === 'number' ? { x: Math.min(v.x, window.innerWidth - 60), y: Math.min(v.y, window.innerHeight - 100) } : null; } catch { return null; } });
   const [basemap, setBasemap] = useState<Basemap>('esri');
   const [opacity, setOpacity] = useState(0.85);
   const [interval, setIntervalM] = useState(0.06096);
@@ -200,16 +202,30 @@ export default function App() {
   const [stakeOn, setStakeOn] = useState(false);
   const [gps, setGps] = useState<{ lat: number; lon: number; acc: number } | null>(null);
   const [gpsErr, setGpsErr] = useState('');
+  const fixes = useRef<Fix[]>([]);
+  const [target, setTarget] = useState(''); // stake id to walk to; '' = nearest
+  const [shots, setShots] = useState<Shot[]>([]);
+  const [follow, setFollow] = useState(true);
+  const [smooth, setSmooth] = useState(true);
   useEffect(() => {
+    fixes.current = [];
     if (!stakeOn) { setGps(null); setGpsErr(''); return; }
     if (!navigator.geolocation) { setGpsErr('This browser has no GPS access.'); return; }
     try { (navigator as Navigator & { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); } catch { /* optional */ }
     const id = navigator.geolocation.watchPosition(
-      (p) => { setGpsErr(''); setGps({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }); },
+      (p) => {
+        setGpsErr('');
+        const fx = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
+        const [x, y] = lonLatToUtm(fx.lon, fx.lat, zoneRef.current);
+        fixes.current = [...fixes.current.slice(-30), { x, y, acc: fx.acc, t: p.timestamp || Date.now() }];
+        setGps(fx);
+      },
       (e) => setGpsErr(e.code === 1 ? 'Location is blocked. Allow location for this site in your browser settings.' : 'Waiting for a GPS fix…'),
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
     return () => navigator.geolocation.clearWatch(id);
   }, [stakeOn]);
+  const zoneRef = useRef(ds.zone); zoneRef.current = ds.zone;
+  useEffect(() => { if (stakeOn && follow && gps) mapRef.current?.panTo([gps.lat, gps.lon], { animate: true }); }, [gps, follow, stakeOn]);
   const [leveeStyle, setLeveeStyle] = useState<'curved' | 'straight'>('curved');
   const [leveeMore, setLeveeMore] = useState(false);
   const [pondMore, setPondMore] = useState(false);
@@ -426,6 +442,7 @@ export default function App() {
 
   const warn = ds.source === 'survey' || ds.source === 'upload' ? null
     : ds.source === 'global' ? { years: NaN, level: 'very-old' as const, message: 'Worldwide terrain, not lidar (mostly 30 m, heights good to a few metres). Fine for a first look; do not price earthwork from it. Import a survey.' }
+    : ds.source === 'eu' ? { years: NaN, level: 'old' as const, message: `${ds.lidar?.project ?? 'National lidar'}. Flight dates vary by area and are not read here; check the national portal for the survey year before trusting volumes.` }
     : ds.source === 'hrdem' ? { years: NaN, level: 'old' as const, message: 'NRCan HRDEM 1 m lidar. Flight dates vary by project and are not read here; check the CanElevation index before trusting volumes.' }
     : ageWarning(ds.lidar);
   const centre: Pt | null = closed ? [boundary.reduce((s, p) => s + p[0], 0) / boundary.length, boundary.reduce((s, p) => s + p[1], 0) / boundary.length] : null;
@@ -470,7 +487,7 @@ export default function App() {
   const pendingName = useRef('');
 
   /** Download elevation for the field as drawn and make it the current dataset. `only` limits the sources tried. */
-  async function loadLive(name?: string, only?: ('3dep' | 'hrdem' | 'global')[]): Promise<boolean> {
+  async function loadLive(name?: string, only?: ('3dep' | 'hrdem' | 'eu' | 'global')[]): Promise<boolean> {
     const ring0 = bRef.current, zone0 = dsRef.current.zone;
     if (ring0.length < 3 || loadingRef.current) return false;
     const key = ringKey(ring0);
@@ -520,7 +537,7 @@ export default function App() {
     if (!needLoad || busy || loadingRef.current || tried.current.has(bKey)) return;
     loadLive(pendingName.current || undefined).then(() => { pendingName.current = ''; });
   }, [needLoad, bKey, busy]);
-  const retryLoad = (only?: ('3dep' | 'hrdem' | 'global')[]) => { tried.current.delete(bKey); loadLive(pendingName.current || undefined, only); };
+  const retryLoad = (only?: ('3dep' | 'hrdem' | 'eu' | 'global')[]) => { tried.current.delete(bKey); loadLive(pendingName.current || undefined, only); };
 
   function finishBoundary() {
     setMode('none');
@@ -844,7 +861,25 @@ export default function App() {
             edits={fieldTab === 'drainage' ? edits : []} well={fieldTab === 'levees' ? well : null} onMap={(m) => { mapRef.current = m; }}
           />
 
-          <nav className="lbar" aria-label="Toolbar">
+          <nav className={`lbar ${barPos ? 'moved' : ''}`} aria-label="Toolbar" style={barPos ? { left: barPos.x, top: barPos.y } : undefined}>
+            <button className="lbar-grip" title="Drag to move the toolbar (double-click to put it back)" aria-label="Move toolbar"
+              onDoubleClick={() => { setBarPos(null); localStorage.removeItem('tg.toolbar.pos'); }}
+              onPointerDown={(e) => {
+                const nav = (e.currentTarget.parentElement as HTMLElement); const r = nav.getBoundingClientRect();
+                const dx = e.clientX - r.left, dy = e.clientY - r.top; e.currentTarget.setPointerCapture(e.pointerId);
+                const move = (ev: PointerEvent) => {
+                  const x = Math.max(0, Math.min(window.innerWidth - r.width, ev.clientX - dx));
+                  const y = Math.max(0, Math.min(window.innerHeight - r.height, ev.clientY - dy));
+                  setBarPos({ x, y });
+                };
+                const up = (ev: PointerEvent) => {
+                  window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+                  const x = Math.max(0, Math.min(window.innerWidth - r.width, ev.clientX - dx));
+                  const y = Math.max(0, Math.min(window.innerHeight - r.height, ev.clientY - dy));
+                  localStorage.setItem('tg.toolbar.pos', JSON.stringify({ x, y }));
+                };
+                window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+              }}>⠿</button>
             <button className={!collapsed ? 'on' : ''} title={collapsed ? 'Show panel' : 'Hide panel'} aria-label={collapsed ? 'Show panel' : 'Hide panel'} onClick={() => setCollapsed(!collapsed)}>☰</button>
             <i />
             <button className={mode === 'boundary' ? 'on' : ''} title="Draw field area" aria-label="Draw field area" onClick={() => { setCollapsed(false); setBoundary([]); setSectionLines([]); setMode('boundary'); setMsg(''); }}>⬚</button>
@@ -1321,27 +1356,62 @@ export default function App() {
             let body: React.ReactNode;
             if (!gps) body = <div className="so-msg">{gpsErr || 'Waiting for a GPS fix…'}</div>;
             else {
-              const [x, y] = lonLatToUtm(gps.lon, gps.lat, ds.zone);
+              const raw = lonLatToUtm(gps.lon, gps.lat, ds.zone);
+              const av = smooth ? averageFix(fixes.current) : null;
+              const [x, y] = av ? [av.x, av.y] : raw;
+              const acc = av ? av.acc : gps.acc;
               const ground = sample(g, x, y);
               const des = design ? sample({ ...g, z: design.surface }, x, y) : NaN;
               const inField = closed && pointInPolygon(x, y, boundary);
               const d = ground - des;
-              body = !inField || Number.isNaN(ground)
-                ? <div className="so-msg">You are outside the field{centre ? ` · ${U.dist(Math.hypot(x - centre[0], y - centre[1]))} from its centre` : ''}</div>
-                : <>
-                    {Number.isNaN(des) ? <div className="so-big">{U.elev(ground)}</div>
-                      : <div className={`so-big ${d >= 0 ? 'cut' : 'fill'}`}>{d >= 0 ? 'CUT' : 'FILL'} {U.depth(Math.abs(d))}</div>}
-                    <div className="so-row"><span>Ground <b>{U.elev(ground)}</b></span>{!Number.isNaN(des) && <span>Design <b>{U.elev(des)}</b></span>}</div>
-                  </>;
+              const tgt = stakeInfo ? findStake(stakeInfo.stakes, x, y, target || undefined) : null;
+              const record = () => {
+                const [lon, lat] = utmToLonLat(x, y, ds.zone);
+                const near = stakeInfo ? findStake(stakeInfo.stakes, x, y) : null;
+                setShots((l) => [...l, { n: l.length + 1, t: Date.now(), lat, lon, x, y, acc, ground, design: des, stake: near && near.dist < stakeSpacing / 2 ? near.stake.id : undefined }]);
+              };
+              body = <>
+                {!inField || Number.isNaN(ground)
+                  ? <div className="so-msg">You are outside the field{centre ? ` · ${U.dist(Math.hypot(x - centre[0], y - centre[1]))} from its centre` : ''}</div>
+                  : <>
+                      {Number.isNaN(des) ? <div className="so-big">{U.elev(ground)}</div>
+                        : Math.abs(d) < 0.015 ? <div className="so-big ongrade">ON GRADE</div>
+                        : <div className={`so-big ${d >= 0 ? 'cut' : 'fill'}`}>{d >= 0 ? 'CUT' : 'FILL'} {U.depth(Math.abs(d))}</div>}
+                      <div className="so-row"><span>Ground <b>{U.elev(ground)}</b></span>{!Number.isNaN(des) && <span>Design <b>{U.elev(des)}</b></span>}</div>
+                    </>}
+                {tgt && (
+                  <div className="so-nav">
+                    <span className="so-arrow" style={{ transform: `rotate(${tgt.bearing}deg)` }} aria-hidden>↑</span>
+                    <span>{tgt.dist < Math.max(1, acc) ? <b>At stake {tgt.stake.id}</b> : <>Stake <b>{tgt.stake.id}</b> {U.dist(tgt.dist)} {compass(tgt.bearing)}</>}
+                      <small> · {tgt.stake.cut >= 0 ? 'cut' : 'fill'} {U.depth(Math.abs(tgt.stake.cut))}</small></span>
+                    <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Stake to walk to">
+                      <option value="">Auto</option>
+                      {stakeInfo!.stakes.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+                    </select>
+                  </div>
+                )}
+                <div className="so-btns">
+                  <button className="primary" onClick={record}>Record point</button>
+                  <button disabled={!shots.length} onClick={() => save(`${fileBase}-field-points.csv`, shotsCsv(shots, ds.epsg), 'text/csv')}>Save {shots.length || ''} CSV</button>
+                </div>
+              </>;
             }
             return (
-              <div className="stakeout" role="status" aria-live="polite">
+              <div className="stakeout field-mode" role="status" aria-live="polite">
                 {body}
-                <div className="so-foot">{gps ? `GPS ±${U.dist(gps.acc)}${gps.acc > 5 ? ' · phone GPS: use for finding spots, not for setting grade' : ''}` : ''}<button className="link" onClick={() => setStakeOn(false)}>Stop</button></div>
+                <div className="so-foot">
+                  <span>{gps ? `GPS ±${U.dist(gps.acc)}${smooth && fixes.current.length > 1 ? ' · averaged' : ''}${gps.acc > 5 ? ' · phone GPS: find spots, not set grade' : ''}` : ''}</span>
+                  <span className="row">
+                    <label><input type="checkbox" checked={smooth} onChange={(e) => setSmooth(e.target.checked)} /> Average</label>
+                    <label><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow</label>
+                    <button className="link" onClick={() => setStakeOn(false)}>Stop</button>
+                  </span>
+                </div>
               </div>
             );
           })()}
           <div className="br-stack">
+            {fieldOk && design && !stakeOn && <button className="primary field-go" onClick={() => { if (window.innerWidth < 820) setCollapsed(true); setStakeOn(true); }}>📍 Field mode</button>}
             <div className="unit-tog"><button className={unitSys === 'us' ? 'on' : ''} onClick={() => setUnitSys('us')}>Imperial</button><button className={unitSys === 'metric' ? 'on' : ''} onClick={() => setUnitSys('metric')}>Metric</button></div>
             {fieldOk && !busy && flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
             {warn && warn.level !== 'ok' && <div className="flown warn-pill" title={warn.message}>{Number.isFinite(warn.years) ? `${warn.years.toFixed(1)} years old` : ds.source === 'global' ? 'Not lidar' : 'Date unknown'}</div>}
