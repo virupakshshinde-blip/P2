@@ -26,6 +26,7 @@ import { drainageGeoJson } from './core/drainExport';
 import BandWorker from './ui/bandWorker?worker&inline';
 import { units as makeUnits, UnitSystem } from './core/units';
 import { listProjects, saveProject, deleteProject, ringsFromFile, SavedProject, LonLat } from './core/project';
+import { OfflineField, listOfflineFields, putOfflineField, deleteOfflineField, cacheTiles, tilesForBox, boxAround, askPersistentStorage, MAX_OFFLINE_CELLS } from './core/offline';
 import { cutSheetPdf } from './core/report';
 import { contourLevees, leveesGeoJson, leveesKml, simplify, paddies } from './core/levees';
 import { profile, profileStats, ProfilePoint, vertexDistances, legGrades } from './core/profile';
@@ -34,7 +35,7 @@ import { tileLayout, tileCost, tileGeoJson, EXAMPLE_PRICE_PER_FT, parallelMain, 
 import { targetedNetwork, pipeDistance, dryingTimes, TileNet, TileEdits, DRAINABLE } from './core/tileNet';
 import { SAMPLE_DEM } from './data/sampleDem';
 import type { Map as LMap } from 'leaflet';
-import { MapView, DrawMode, Basemap, geocode, suggest, Place, TILE_COLOURS, TileTool } from './ui/MapView';
+import { MapView, BASEMAPS, DrawMode, Basemap, geocode, suggest, Place, TILE_COLOURS, TileTool } from './ui/MapView';
 import { lidarRange, lidarAt, loadLidarAlong } from './ui/lidarLayer';
 import { View3D } from './ui/View3D';
 import { Layer, renderImage, Rendering, RENDERINGS, renderingLayer, shadeArray, Sun, DEFAULT_SUN } from './ui/render';
@@ -162,6 +163,15 @@ export default function App() {
   const [goto, setGoto] = useState<{ lat: number; lon: number; z: number; key: number; bbox?: [number, number, number, number] } | null>(null);
   const [projects, setProjects] = useState<SavedProject[]>(() => { try { return listProjects(); } catch { return []; } });
   const [projectName, setProjectName] = useState('');
+  const [offline, setOffline] = useState<OfflineField[]>([]);
+  const [offlineBusy, setOfflineBusy] = useState('');
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    listOfflineFields().then(setOffline).catch(() => setOffline([]));
+    const on = () => setOnline(navigator.onLine);
+    window.addEventListener('online', on); window.addEventListener('offline', on);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', on); };
+  }, []);
   const [panel, setPanel] = useState<string>('design');
   const [leveeOn, setLeveeOn] = useState(false);
   const [leveeSrc, setLeveeSrc] = useState<'design' | 'existing'>('existing');
@@ -243,7 +253,7 @@ export default function App() {
   const [contExisting, setContExisting] = useState(true);
   const [contDesign, setContDesign] = useState(true);
   const [cfMore, setCfMore] = useState(false);
-  const [open, setOpen] = useState<Record<string, boolean>>({ map: true, tools: true, layers: true, quality: true });
+  const [open, setOpen] = useState<Record<string, boolean>>({ map: true, tools: true, layers: true, quality: true, offline: !navigator.onLine });
   const [collapsed, setCollapsed] = useState(false);
   const [sugg, setSugg] = useState<Place[]>([]);
   const picked = useRef(''); // the place last searched or picked: don't offer suggestions for it again
@@ -607,7 +617,63 @@ export default function App() {
     };
   }
 
+  /** Save the open field for use with no signal: settings, elevation grid, and map imagery over the field. */
+  async function saveOffline(name: string) {
+    if (!closed || offlineBusy) return;
+    if (g.w * g.h > MAX_OFFLINE_CELLS) { setMsg(`This field's elevation is too big to keep offline (${fmt(g.w * g.h)} cells, limit ${fmt(MAX_OFFLINE_CELLS)}). Draw a smaller field.`); return; }
+    const pr = currentProject(name);
+    const zone = ds.zone;
+    setOfflineBusy('Saving the plan…');
+    try {
+      setProjects(saveProject(pr));
+      let tiles: string[] = [], maxZoom = 0, bytes = g.z.byteLength, failed = 0;
+      if (basemap !== 'none') {
+        const b = BASEMAPS[basemap];
+        const t = tilesForBox(boxAround(pr.boundary, 150), b.url, 12, b.maxNative);
+        maxZoom = t.maxZoom;
+        const got = await cacheTiles(t.urls, (d, n) => setOfflineBusy(`Saving map imagery… ${d} of ${n}`));
+        tiles = t.urls; bytes += got.bytes; failed = got.failed;
+      }
+      const f: OfflineField = {
+        name, savedAt: pr.savedAt, project: pr,
+        ds: { name: ds.name, epsg: ds.epsg, zone, source: ds.source, lidar: ds.lidar },
+        grid: { ...g, z: new Float32Array(g.z) }, boundary: boundary.map(mm), sections: sectionLines.map((l) => l.map(mm)),
+        tiles, maxZoom, bytes,
+      };
+      await putOfflineField(f);
+      setOffline(await listOfflineFields());
+      const kept = await askPersistentStorage();
+      setMsg(`${name} is saved for offline use${tiles.length ? ` with ${fmt(tiles.length - failed)} imagery tiles (zoom up to ${maxZoom})` : ''}.${failed ? ` ${fmt(failed)} imagery tiles did not download; save again with signal to fill them in.` : ''}${kept ? '' : ' The browser may clear it if the phone runs short of space; installing TerraGrade to the home screen makes that less likely.'}`);
+    } catch (e) {
+      setMsg(`Could not save ${name} for offline use (${(e as Error).message}).`);
+    } finally { setOfflineBusy(''); }
+  }
+
+  /** Open a field saved for offline use, with no download. */
+  function openOffline(f: OfflineField) {
+    const pr = f.project;
+    setRatio(pr.ratio); setBalance(pr.balance); setSlopeMode(pr.slopeMode); setFixE(pr.fixE); setFixN(pr.fixN); setUnitSys(pr.units); setStakeSpacing(pr.stakeSpacing);
+    setProjectName(f.name);
+    setMode('none');
+    const b = f.boundary.map(mm);
+    tried.current.add(ringKey(b));
+    bRef.current = b;
+    setDs({ name: f.ds.name, g: f.grid, epsg: f.ds.epsg, zone: f.ds.zone, source: f.ds.source as Dataset['source'], lidar: (f.ds.lidar as LidarInfo | null) ?? null, key: `offline-${dsCounter++}` });
+    setBoundary(b);
+    setSectionLines(f.sections.map((l) => l.map(mm)));
+    setRmse(QL_RMSE[(f.ds.lidar as LidarInfo | null)?.quality ?? 'Unknown'] ?? 0.15);
+    setSurvey([]); setSurveyCmp(null); setLoadFail(null);
+    setMsg(`Opened ${f.name} from the copy saved on this device.`);
+  }
+
+  async function removeOffline(name: string) {
+    try { await deleteOfflineField(name); setOffline(await listOfflineFields()); } catch (e) { setMsg(`Could not remove ${name} (${(e as Error).message}).`); }
+  }
+
   async function openProject(pr: SavedProject) {
+    // a copy saved for offline use opens with no download, as long as it is the same outline
+    const off = offline.find((f) => f.name === pr.name && JSON.stringify(f.project.boundary) === JSON.stringify(pr.boundary));
+    if (off) { openOffline({ ...off, project: { ...off.project, ...pr } }); return; }
     setRatio(pr.ratio); setBalance(pr.balance); setSlopeMode(pr.slopeMode); setFixE(pr.fixE); setFixN(pr.fixN); setUnitSys(pr.units); setStakeSpacing(pr.stakeSpacing);
     setProjectName(pr.name);
     const ok = await useRing(pr.boundary, pr.name);
@@ -948,6 +1014,19 @@ export default function App() {
                   {!closed && mode !== 'boundary' && <button onClick={() => { const s = sampleDataset(); setDs(s.ds); setBoundary(s.boundary); setSectionLines([]); setMode('none'); }}><span className="ti">◫</span> Load sample field</button>}
                 </div>
               ))}
+
+              {sec('offline', 'Offline in the field', (
+                <div className="stack-v offline">
+                  {!online && <p className="small warn-text">No signal. Fields saved below open and work fully; new fields and live lidar wait for signal.</p>}
+                  {online && <p className="muted small">Save the open field while you have signal and it works with none: elevation, design, stakes and field mode, with map imagery over the field. Add TerraGrade to the phone's home screen (browser menu) so it opens without the browser.</p>}
+                  <button className="primary" disabled={!fieldOk || !!offlineBusy || busy || ds.source === 'sample' || !online} title={ds.source === 'sample' ? 'The sample field is built in and already works offline' : !fieldOk ? 'Draw or open a field first' : ''} onClick={() => saveOffline(projectName.trim() || ds.name)}>{offlineBusy || `⬇ Save ${projectName.trim() || 'this field'} for offline`}</button>
+                  {offline.length > 0 ? (
+                    <ul className="projects">{offline.map((f) => (
+                      <li key={f.name}><button className="link" onClick={() => openOffline(f)}>{f.name}</button> <span className="muted small">{(f.bytes / 1048576).toFixed(1)} MB · {new Date(f.savedAt).toLocaleDateString()}</span> <button className="link danger" onClick={() => removeOffline(f.name)}>Remove</button></li>
+                    ))}</ul>
+                  ) : <p className="muted small">No fields saved on this device yet.</p>}
+                </div>
+              ), offline.length ? <em className="sec-n">{offline.length}</em> : null)}
 
               {(closed || busy) && (
                 <section className="sec field">
@@ -1412,6 +1491,7 @@ export default function App() {
           })()}
           <div className="br-stack">
             {fieldOk && design && !stakeOn && <button className="primary field-go" onClick={() => { if (window.innerWidth < 820) setCollapsed(true); setStakeOn(true); }}>📍 Field mode</button>}
+            {!online && <div className="flown warn-pill" title={offline.length ? 'Saved fields open from the Projects panel. New fields and live lidar need signal.' : 'No fields are saved for offline use. Save one from the Projects panel when you have signal.'}>Offline{offline.length ? ` · ${offline.length} saved field${offline.length > 1 ? 's' : ''}` : ''}</div>}
             <div className="unit-tog"><button className={unitSys === 'us' ? 'on' : ''} onClick={() => setUnitSys('us')}>Imperial</button><button className={unitSys === 'metric' ? 'on' : ''} onClick={() => setUnitSys('metric')}>Metric</button></div>
             {fieldOk && !busy && flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
             {warn && warn.level !== 'ok' && <div className="flown warn-pill" title={warn.message}>{Number.isFinite(warn.years) ? `${warn.years.toFixed(1)} years old` : ds.source === 'global' ? 'Not lidar' : 'Date unknown'}</div>}
