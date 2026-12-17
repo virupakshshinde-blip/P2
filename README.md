@@ -25,6 +25,10 @@ npm run build:single   # one self-contained HTML file in dist-single/
 
 Node 20+ is fine. No accounts, keys or paid services.
 
+Optional: the terrain proxy in `proxy/` (a free Cloudflare Worker) adds England, Denmark and Copernicus GLO-30,
+and retries any terrain service that refuses the browser. See [proxy/README.md](proxy/README.md). Build with
+`VITE_TERRAIN_PROXY=https://<your proxy>` to use it.
+
 ## What it does
 
 | Feature | How |

@@ -1,0 +1,11 @@
+# Cloudflare Worker settings for the TerraGrade terrain proxy (see proxy/README.md).
+name = "terragrade-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+# Site origins allowed to use the proxy (comma-separated). Add your own domain here if the site moves.
+ALLOWED_ORIGINS = "https://virupakshshinde-blip.github.io,http://localhost:5173,http://localhost:4180"
+
+# Secrets are set with `npx wrangler secret put DATAFORSYNINGEN_TOKEN` (or by the deploy workflow), never here.

@@ -9,6 +9,7 @@ import { fetchThreeDep, fetchWithTimeout, THREEDEP_URL } from './threedep';
 import { fetchLidarInfo } from './lidarDate';
 import { utmToLonLat } from './utm';
 import { euServicesAt, fetchEuService } from './euLidar';
+import { openTiff, PROXY_URL, proxyUsable, viaProxy } from './proxy';
 
 export type SourceId = '3dep' | 'hrdem' | 'eu' | 'global';
 
@@ -90,7 +91,7 @@ export async function fetchHrdem(x0: number, y0: number, x1: number, y1: number,
   const t = hrdemTile((lx0 + lx1) / 2, (ly0 + ly1) / 2);
   if (!HRDEM_TILES.has(t.id)) throw new Error('no HRDEM tile here');
   if (hrdemTile(lx0, ly0).id !== t.id || hrdemTile(lx1, ly1).id !== t.id) throw new Error('field crosses an HRDEM tile edge');
-  const tif = await fromUrl(`${HRDEM_BASE}/${t.id}-mosaic-1m-dtm.tif`, {});
+  const tif = await openTiff(`${HRDEM_BASE}/${t.id}-mosaic-1m-dtm.tif`, (u) => fromUrl(u, {}));
   // pick the coarsest overview that is still at least as fine as the cell size
   const n = await tif.getImageCount();
   const full = await tif.getImage(0);
@@ -128,6 +129,55 @@ async function tilePixels(z: number, x: number, y: number): Promise<Uint8Clamped
   const cv = new OffscreenCanvas(256, 256), cx = cv.getContext('2d')!;
   cx.drawImage(bmp, 0, 0);
   return cx.getImageData(0, 0, 256, 256).data;
+}
+
+// ---------- Worldwide, better: Copernicus GLO-30 (1 arc-second, 2011-2015 TanDEM-X), through the proxy ----------
+
+export const GLO30_BASE = 'https://copernicus-dem-30m.s3.amazonaws.com';
+/** GLO-30 tile name for the 1° square whose south-west corner is lat, lon, e.g. Copernicus_DSM_COG_10_N30_00_E075_00_DEM. */
+export function glo30Name(lat: number, lon: number) {
+  const la = Math.floor(lat), lo = Math.floor(lon);
+  const ns = `${la < 0 ? 'S' : 'N'}${String(Math.abs(la)).padStart(2, '0')}`, ew = `${lo < 0 ? 'W' : 'E'}${String(Math.abs(lo)).padStart(3, '0')}`;
+  return `Copernicus_DSM_COG_10_${ns}_00_${ew}_00_DEM`;
+}
+
+/** GLO-30 for the box. Its bucket doesn't let browsers in, so this only runs when the terrain proxy is set up. */
+export async function fetchGlo30(x0: number, y0: number, x1: number, y1: number, zone: number, north: boolean, cell: number): Promise<Grid> {
+  if (!PROXY_URL || !proxyUsable()) throw new Error('needs the terrain proxy');
+  const g = utmGrid(x0, y0, x1, y1, cell);
+  const lls = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => utmToLonLat(x, y, zone, north));
+  const pad = 2 / 3600;
+  const lo0 = Math.min(...lls.map((p) => p[0])) - pad, lo1 = Math.max(...lls.map((p) => p[0])) + pad;
+  const la0 = Math.min(...lls.map((p) => p[1])) - pad, la1 = Math.max(...lls.map((p) => p[1])) + pad;
+  const squares: [number, number][] = [];
+  for (let la = Math.floor(la0); la <= Math.floor(la1); la++) for (let lo = Math.floor(lo0); lo <= Math.floor(lo1); lo++) squares.push([la, lo]);
+  if (squares.length > 4) throw new Error('Area too large for GLO-30');
+  const parts = (await Promise.all(squares.map(async ([la, lo]) => {
+    const name = glo30Name(la, lo);
+    let img;
+    try { img = await (await fromUrl(viaProxy(`${GLO30_BASE}/${name}/${name}.tif`), {})).getImage(0); } catch { return null; } // sea: no tile
+    const W = img.getWidth(), H = img.getHeight();
+    const [bx0, , , byTop] = img.getBoundingBox();
+    const [rx, ryNeg] = img.getResolution(), ry = Math.abs(ryNeg);
+    const c0 = Math.max(0, Math.floor((lo0 - bx0) / rx)), c1 = Math.min(W, Math.ceil((lo1 - bx0) / rx));
+    const r0 = Math.max(0, Math.floor((byTop - la1) / ry)), r1 = Math.min(H, Math.ceil((byTop - la0) / ry));
+    if (c1 - c0 < 2 || r1 - r0 < 2) return null;
+    const ras = (await img.readRasters({ window: [c0, r0, c1, r1], samples: [0], interleave: true })) as unknown as ArrayLike<number>;
+    return { la, lo, ras, w: c1 - c0, h: r1 - r0, ox: bx0 + c0 * rx, oy: byTop - r0 * ry, rx, ry };
+  }))).filter((p): p is NonNullable<typeof p> => p !== null);
+  if (!parts.length) throw new Error('no GLO-30 tiles here');
+  forEachCell(g, zone, north, (lon, lat) => {
+    const p = parts.find((q) => lat >= q.la && lat < q.la + 1 && lon >= q.lo && lon < q.lo + 1);
+    if (!p) return NaN;
+    const fx = (lon - p.ox) / p.rx - 0.5, fy = (p.oy - lat) / p.ry - 0.5;
+    const i = Math.max(0, Math.min(p.w - 2, Math.floor(fx))), j = Math.max(0, Math.min(p.h - 2, Math.floor(fy)));
+    const tx = Math.min(1, Math.max(0, fx - i)), ty = Math.min(1, Math.max(0, fy - j));
+    const a = p.ras[j * p.w + i], b = p.ras[j * p.w + i + 1], c = p.ras[(j + 1) * p.w + i], d = p.ras[(j + 1) * p.w + i + 1];
+    if (![a, b, c, d].every((v) => v > -500 && v < 9000)) return NaN;
+    return a * (1 - tx) * (1 - ty) + b * tx * (1 - ty) + c * (1 - tx) * ty + d * tx * ty;
+  });
+  if (coverage(g) < 0.5) throw new Error('GLO-30 has no data for most of this field');
+  return g;
 }
 
 export async function fetchGlobal(x0: number, y0: number, x1: number, y1: number, zone: number, north: boolean, cell: number): Promise<Grid> {
@@ -189,6 +239,12 @@ export async function loadElevation(
         throw new Error(why.join(', ') || 'no national lidar service here');
       }
       const gcell = Math.max(cell, 5);
+      if (PROXY_URL) {
+        try {
+          const grid = await fetchGlo30(x0, y0, x1, y1, zone, north, gcell);
+          return { grid, source: s, info: { project: 'Copernicus GLO-30 (TanDEM-X 2011-2015), 30 m surface model', collectStart: '', collectEnd: '', quality: 'Global DEM', source: 'ESA Copernicus / AWS Open Data' }, skipped: errs };
+        } catch { /* proxy down or no tile: the open terrain tiles below */ }
+      }
       const grid = await fetchGlobal(x0, y0, x1, y1, zone, north, gcell);
       return { grid, source: s, info: { project: 'AWS Terrain Tiles (SRTM, EU-DEM, national DEMs), about 30 m', collectStart: '', collectEnd: '', quality: 'Global DEM', source: 'Mapzen / AWS Open Data' }, skipped: errs };
     } catch (e) {
