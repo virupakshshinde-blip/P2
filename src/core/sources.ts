@@ -1,5 +1,5 @@
 // Elevation sources outside the bundled sample: USGS 3DEP (US), NRCan HRDEM 1 m lidar mosaic (Canada),
-// and AWS Terrain Tiles as a worldwide fallback (mixed sources, mostly 30 m; not good enough for grading
+// national lidar services in Europe (euLidar.ts), and AWS Terrain Tiles as a worldwide fallback (mixed sources, mostly 30 m; not good enough for grading
 // volumes but fine to look at a field). Every source is resampled onto a UTM grid in metres.
 import proj4 from 'proj4';
 import { fromUrl } from 'geotiff';
@@ -8,8 +8,9 @@ import type { LidarInfo } from './lidarDate';
 import { fetchThreeDep, fetchWithTimeout, THREEDEP_URL } from './threedep';
 import { fetchLidarInfo } from './lidarDate';
 import { utmToLonLat } from './utm';
+import { euServicesAt, fetchEuService } from './euLidar';
 
-export type SourceId = '3dep' | 'hrdem' | 'global';
+export type SourceId = '3dep' | 'hrdem' | 'eu' | 'global';
 
 export interface Loaded {
   grid: Grid;
@@ -30,6 +31,7 @@ export function sourceOrder(lon: number, lat: number): SourceId[] {
   const out: SourceId[] = [];
   if (inConus(lon, lat) || inUsOther(lon, lat)) out.push('3dep');
   if (inCanada(lon, lat)) out.push('hrdem');
+  if (euServicesAt(lon, lat).length) out.push('eu');
   out.push('global');
   return out;
 }
@@ -175,6 +177,17 @@ export async function loadElevation(
         const grid = await fetchHrdem(x0, y0, x1, y1, zone, north, cell);
         return { grid, source: s, info: { project: 'NRCan HRDEM Mosaic, 1 m lidar DTM', collectStart: '', collectEnd: '', quality: 'HRDEM', source: 'Natural Resources Canada' }, skipped: errs };
       }
+      if (s === 'eu') {
+        const why: string[] = [];
+        for (const svc of euServicesAt(lon, lat)) {
+          try {
+            const grid = await fetchEuService(svc, utmGrid(x0, y0, x1, y1, cell), zone, north);
+            if (coverage(grid) < 0.5) throw new Error('no lidar for most of this field');
+            return { grid, source: s, info: { project: `${svc.label}, ${svc.country}`, collectStart: '', collectEnd: '', quality: `EU national lidar ${svc.res} m`, source: svc.country }, skipped: errs };
+          } catch (e) { why.push(`${svc.country}: ${(e as Error).message}`); }
+        }
+        throw new Error(why.join(', ') || 'no national lidar service here');
+      }
       const gcell = Math.max(cell, 5);
       const grid = await fetchGlobal(x0, y0, x1, y1, zone, north, gcell);
       return { grid, source: s, info: { project: 'AWS Terrain Tiles (SRTM, EU-DEM, national DEMs), about 30 m', collectStart: '', collectEnd: '', quality: 'Global DEM', source: 'Mapzen / AWS Open Data' }, skipped: errs };
@@ -185,7 +198,7 @@ export async function loadElevation(
   throw new Error(errs.join('; '));
 }
 
-export const SOURCE_LABEL: Record<SourceId, string> = { '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', global: 'worldwide terrain (not lidar)' };
+export const SOURCE_LABEL: Record<SourceId, string> = { '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', eu: 'national lidar (Europe)', global: 'worldwide terrain (not lidar)' };
 
 const tileMemo = new Map<string, Promise<Uint8ClampedArray>>();
 function terrainAt(lat: number, lon: number): Promise<number> {
