@@ -183,7 +183,7 @@ export async function loadElevation(
           try {
             const grid = await fetchEuService(svc, utmGrid(x0, y0, x1, y1, cell), zone, north);
             if (coverage(grid) < 0.5) throw new Error('no lidar for most of this field');
-            return { grid, source: s, info: { project: `${svc.label}, ${svc.country}`, collectStart: '', collectEnd: '', quality: `EU national lidar ${svc.res} m`, source: svc.country }, skipped: errs };
+            return { grid, source: s, info: { project: `${svc.label}, ${svc.country}`, collectStart: '', collectEnd: '', quality: `National lidar ${svc.res} m`, source: svc.country }, skipped: errs };
           } catch (e) { why.push(`${svc.country}: ${(e as Error).message}`); }
         }
         throw new Error(why.join(', ') || 'no national lidar service here');
@@ -198,7 +198,7 @@ export async function loadElevation(
   throw new Error(errs.join('; '));
 }
 
-export const SOURCE_LABEL: Record<SourceId, string> = { '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', eu: 'national lidar (Europe)', global: 'worldwide terrain (not lidar)' };
+export const SOURCE_LABEL: Record<SourceId, string> = { '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', eu: 'national lidar', global: 'worldwide terrain (not lidar)' };
 
 const tileMemo = new Map<string, Promise<Uint8ClampedArray>>();
 function terrainAt(lat: number, lon: number): Promise<number> {

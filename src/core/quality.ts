@@ -23,7 +23,7 @@ export interface QualityInput {
 export function dataQuality(q: QualityInput): Quality {
   const items: QualityItem[] = [];
   const src = {
-    sample: 'USGS 3DEP lidar (built-in sample)', '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', eu: 'National lidar (Europe)', upload: 'Your own elevation file',
+    sample: 'USGS 3DEP lidar (built-in sample)', '3dep': 'USGS 3DEP lidar', hrdem: 'NRCan HRDEM lidar (Canada)', eu: 'National lidar', upload: 'Your own elevation file',
     global: 'Worldwide terrain, not lidar', survey: 'Your survey points',
   }[q.source];
   const fellBack = q.source === 'global' && q.inUs;

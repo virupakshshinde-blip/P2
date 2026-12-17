@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { writeArrayBuffer } from 'geotiff';
 import proj4 from 'proj4';
-import { EU_SERVICES, euServicesAt, fetchEuService, requestBox, sampleBilinear, swissTiles } from '../src/core/euLidar';
+import { EU_SERVICES, euServicesAt, fetchEuService, requestBox, sampleBilinear, swissTiles, topo50Sheet, gsiHeight } from '../src/core/euLidar';
 import { lonLatToUtm } from '../src/core/utm';
 
 const nl = EU_SERVICES.find((s) => s.id === 'nl-ahn')!;
@@ -71,5 +71,20 @@ describe('EU national lidar', () => {
     expect(t).toHaveLength(2);
     expect(t.find((x) => x.x0 === 2600000)).toMatchObject({ href: 'https://x/new_0.5_2056_5728.tif', y0: 1199000, y1: 1200000 });
     expect(t.find((x) => x.x0 === 2601000)?.href).toBe('https://x/e_0.5_2056_5728.tif');
+  });
+
+  it('finds NZ Topo50 sheets and picks services outside Europe', () => {
+    expect(topo50Sheet(1503977, 6216007)?.id).toBe('AS21');
+    expect(topo50Sheet(1744031, 5424008)).toMatchObject({ id: 'BQ31', x0: 1732000, y1: 5442000 });
+    expect(topo50Sheet(1311965, 5064007)?.id).toBe('CA13');
+    expect(euServicesAt(175.35, -37.8).map((s) => s.id)).toEqual(['nz-linz']);
+    expect(euServicesAt(139.7, 35.7).map((s) => s.id)).toEqual(['jp-gsi5a', 'jp-gsi5b']);
+    expect(euServicesAt(149.1, -35.3).map((s) => s.id)).toEqual(['au-ga5m']);
+  });
+
+  it('decodes GSI height tiles', () => {
+    expect(gsiHeight(0, 39, 16)).toBeCloseTo(100); // 10000 * 0.01
+    expect(gsiHeight(128, 0, 0)).toBeNaN();
+    expect(gsiHeight(255, 255, 156)).toBeCloseTo(-1); // -100 * 0.01
   });
 });
