@@ -23,6 +23,8 @@ export interface ReportInput {
   stakeSpacing: number;
   mapPng: string | null;
   notes: [string, string][]; // lidar, soil, haul, ponding...
+  /** QR code of the shareable job link, printed so the operator can scan the sheet and land in field mode. */
+  jobQr?: boolean[][] | null;
 }
 
 const TEAL: [number, number, number] = [11, 93, 99];
@@ -78,7 +80,8 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
   if (r.mapPng) {
     const pr = doc.getImageProperties(r.mapPng);
     let w = W - 2 * M, h = (w * pr.height) / pr.width;
-    if (h > 165) { h = 165; w = (h * pr.width) / pr.height; }
+    const maxH = r.jobQr ? 140 : 165; // leave room for the job QR code under the map
+    if (h > maxH) { h = maxH; w = (h * pr.width) / pr.height; }
     doc.addImage(r.mapPng, 'JPEG', M + (W - 2 * M - w) / 2, y, w, h);
     y += h + 4;
   }
@@ -87,12 +90,27 @@ export async function cutSheetPdf(r: ReportInput): Promise<Blob> {
   doc.setFillColor(...FILL); doc.rect(M + 52, y, 4, 4, 'F'); doc.text('Fill (F): raise the ground', M + 58, y + 3.3);
   doc.text(`${r.sections.length > 1 ? 'White lines: section edges. ' : ''}Stakes every ${U.dist(r.stakeSpacing)}, rows A, B, C… from north, columns 1, 2, 3… from west.`, M, y + 9);
   y += 15;
+  // the job link as a QR code, to the right of the notes: scan the sheet, land in field mode on the phone
+  let noteW = W - 2 * M - 34;
+  if (r.jobQr && r.jobQr.length) {
+    const n = r.jobQr.length, size = Math.min(42, 266 - (y - 4) - 5), cell = size / (n + 2);
+    if (cell >= 0.38) { // smaller modules than this are hard for a phone camera to read off paper
+      const x0 = W - M - size, y0 = y - 4;
+      doc.setFillColor(255, 255, 255); doc.rect(x0, y0, size, size, 'F');
+      doc.setFillColor(0, 0, 0);
+      r.jobQr.forEach((row, i) => row.forEach((on, j) => { if (on) doc.rect(x0 + (j + 1) * cell, y0 + (i + 1) * cell, cell + 0.01, cell + 0.01, 'F'); }));
+      doc.setFontSize(7); doc.setTextColor(91, 100, 102);
+      doc.text('Scan to open this job in field mode', x0 + size / 2, y0 + size + 3, { align: 'center' });
+      doc.setTextColor(20, 22, 26);
+      noteW -= size + 4;
+    }
+  }
   doc.setFontSize(9);
   for (const [k, v] of r.notes) {
     if (y > 262) break;
     doc.setFont('helvetica', 'bold'); doc.text(k, M, y);
     doc.setFont('helvetica', 'normal');
-    const lines = doc.splitTextToSize(pdfSafe(v), W - 2 * M - 34);
+    const lines = doc.splitTextToSize(pdfSafe(v), noteW);
     doc.text(lines, M + 34, y);
     y += 4.6 * lines.length + 1;
   }
