@@ -390,6 +390,12 @@ button.big{min-height:40px}
 .so-big{font:700 34px/1.1 var(--mono,monospace);letter-spacing:.5px}
 .so-big.cut{color:#ff6b5a}.so-big.fill{color:#5aa8ff}
 .so-row{display:flex;gap:16px;justify-content:center;font-size:13px;margin-top:6px;opacity:.9}
+.so-big.ongrade{color:#5fbf8a}
+.so-nav{display:flex;align-items:center;gap:10px;justify-content:center;margin-top:8px;font-size:14px}
+.so-arrow{display:inline-block;font:700 34px/1 sans-serif;color:#f5b93a;transition:transform .3s}
+.so-nav select{min-height:32px}
+.so-btns{display:flex;gap:8px;justify-content:center;margin-top:10px}
+.so-btns button{min-height:44px;flex:1}
 .so-msg{font-size:15px;padding:6px 0}
 .so-foot{display:flex;gap:10px;justify-content:space-between;align-items:center;font-size:11px;opacity:.75;margin-top:8px}
 /* phones: panel becomes a bottom sheet, bigger touch targets */
@@ -410,3 +416,4 @@ button.big{min-height:40px}
   .so-row b{white-space:nowrap}
 }
 .app.staking .br-stack,.app.staking .readout,.app.staking .op-pill{display:none}
+.field-go{min-height:40px;border-radius:999px;padding:0 16px;box-shadow:0 6px 18px #0008}

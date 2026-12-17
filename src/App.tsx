@@ -13,6 +13,7 @@ import { gridCsv, boundaryGeoJson, Summary } from './core/export';
 import { zoneIds, designZones, cutFillFromSurface } from './core/zones';
 import { sectionIds } from './core/sections';
 import { stakeGrid, stakesCsv } from './core/stakes';
+import { averageFix, compass, findStake, shotsCsv, Fix, Shot } from './core/fieldMode';
 import { haulEstimate, haulCost } from './core/haul';
 import { fetchSoil, textureClass, suggestedRatio, Texture, TEXTURE_CLASSES } from './core/soil';
 import { asciiGrid, landXml, laserSheet } from './core/machine';
@@ -200,16 +201,30 @@ export default function App() {
   const [stakeOn, setStakeOn] = useState(false);
   const [gps, setGps] = useState<{ lat: number; lon: number; acc: number } | null>(null);
   const [gpsErr, setGpsErr] = useState('');
+  const fixes = useRef<Fix[]>([]);
+  const [target, setTarget] = useState(''); // stake id to walk to; '' = nearest
+  const [shots, setShots] = useState<Shot[]>([]);
+  const [follow, setFollow] = useState(true);
+  const [smooth, setSmooth] = useState(true);
   useEffect(() => {
+    fixes.current = [];
     if (!stakeOn) { setGps(null); setGpsErr(''); return; }
     if (!navigator.geolocation) { setGpsErr('This browser has no GPS access.'); return; }
     try { (navigator as Navigator & { wakeLock?: { request(t: string): Promise<unknown> } }).wakeLock?.request('screen').catch(() => {}); } catch { /* optional */ }
     const id = navigator.geolocation.watchPosition(
-      (p) => { setGpsErr(''); setGps({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy }); },
+      (p) => {
+        setGpsErr('');
+        const fx = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
+        const [x, y] = lonLatToUtm(fx.lon, fx.lat, zoneRef.current);
+        fixes.current = [...fixes.current.slice(-30), { x, y, acc: fx.acc, t: p.timestamp || Date.now() }];
+        setGps(fx);
+      },
       (e) => setGpsErr(e.code === 1 ? 'Location is blocked. Allow location for this site in your browser settings.' : 'Waiting for a GPS fix…'),
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
     return () => navigator.geolocation.clearWatch(id);
   }, [stakeOn]);
+  const zoneRef = useRef(ds.zone); zoneRef.current = ds.zone;
+  useEffect(() => { if (stakeOn && follow && gps) mapRef.current?.panTo([gps.lat, gps.lon], { animate: true }); }, [gps, follow, stakeOn]);
   const [leveeStyle, setLeveeStyle] = useState<'curved' | 'straight'>('curved');
   const [leveeMore, setLeveeMore] = useState(false);
   const [pondMore, setPondMore] = useState(false);
@@ -1310,27 +1325,62 @@ export default function App() {
             let body: React.ReactNode;
             if (!gps) body = <div className="so-msg">{gpsErr || 'Waiting for a GPS fix…'}</div>;
             else {
-              const [x, y] = lonLatToUtm(gps.lon, gps.lat, ds.zone);
+              const raw = lonLatToUtm(gps.lon, gps.lat, ds.zone);
+              const av = smooth ? averageFix(fixes.current) : null;
+              const [x, y] = av ? [av.x, av.y] : raw;
+              const acc = av ? av.acc : gps.acc;
               const ground = sample(g, x, y);
               const des = design ? sample({ ...g, z: design.surface }, x, y) : NaN;
               const inField = closed && pointInPolygon(x, y, boundary);
               const d = ground - des;
-              body = !inField || Number.isNaN(ground)
-                ? <div className="so-msg">You are outside the field{centre ? ` · ${U.dist(Math.hypot(x - centre[0], y - centre[1]))} from its centre` : ''}</div>
-                : <>
-                    {Number.isNaN(des) ? <div className="so-big">{U.elev(ground)}</div>
-                      : <div className={`so-big ${d >= 0 ? 'cut' : 'fill'}`}>{d >= 0 ? 'CUT' : 'FILL'} {U.depth(Math.abs(d))}</div>}
-                    <div className="so-row"><span>Ground <b>{U.elev(ground)}</b></span>{!Number.isNaN(des) && <span>Design <b>{U.elev(des)}</b></span>}</div>
-                  </>;
+              const tgt = stakeInfo ? findStake(stakeInfo.stakes, x, y, target || undefined) : null;
+              const record = () => {
+                const [lon, lat] = utmToLonLat(x, y, ds.zone);
+                const near = stakeInfo ? findStake(stakeInfo.stakes, x, y) : null;
+                setShots((l) => [...l, { n: l.length + 1, t: Date.now(), lat, lon, x, y, acc, ground, design: des, stake: near && near.dist < stakeSpacing / 2 ? near.stake.id : undefined }]);
+              };
+              body = <>
+                {!inField || Number.isNaN(ground)
+                  ? <div className="so-msg">You are outside the field{centre ? ` · ${U.dist(Math.hypot(x - centre[0], y - centre[1]))} from its centre` : ''}</div>
+                  : <>
+                      {Number.isNaN(des) ? <div className="so-big">{U.elev(ground)}</div>
+                        : Math.abs(d) < 0.015 ? <div className="so-big ongrade">ON GRADE</div>
+                        : <div className={`so-big ${d >= 0 ? 'cut' : 'fill'}`}>{d >= 0 ? 'CUT' : 'FILL'} {U.depth(Math.abs(d))}</div>}
+                      <div className="so-row"><span>Ground <b>{U.elev(ground)}</b></span>{!Number.isNaN(des) && <span>Design <b>{U.elev(des)}</b></span>}</div>
+                    </>}
+                {tgt && (
+                  <div className="so-nav">
+                    <span className="so-arrow" style={{ transform: `rotate(${tgt.bearing}deg)` }} aria-hidden>↑</span>
+                    <span>{tgt.dist < Math.max(1, acc) ? <b>At stake {tgt.stake.id}</b> : <>Stake <b>{tgt.stake.id}</b> {U.dist(tgt.dist)} {compass(tgt.bearing)}</>}
+                      <small> · {tgt.stake.cut >= 0 ? 'cut' : 'fill'} {U.depth(Math.abs(tgt.stake.cut))}</small></span>
+                    <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Stake to walk to">
+                      <option value="">Auto</option>
+                      {stakeInfo!.stakes.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+                    </select>
+                  </div>
+                )}
+                <div className="so-btns">
+                  <button className="primary" onClick={record}>Record point</button>
+                  <button disabled={!shots.length} onClick={() => save(`${fileBase}-field-points.csv`, shotsCsv(shots, ds.epsg), 'text/csv')}>Save {shots.length || ''} CSV</button>
+                </div>
+              </>;
             }
             return (
-              <div className="stakeout" role="status" aria-live="polite">
+              <div className="stakeout field-mode" role="status" aria-live="polite">
                 {body}
-                <div className="so-foot">{gps ? `GPS ±${U.dist(gps.acc)}${gps.acc > 5 ? ' · phone GPS: use for finding spots, not for setting grade' : ''}` : ''}<button className="link" onClick={() => setStakeOn(false)}>Stop</button></div>
+                <div className="so-foot">
+                  <span>{gps ? `GPS ±${U.dist(gps.acc)}${smooth && fixes.current.length > 1 ? ' · averaged' : ''}${gps.acc > 5 ? ' · phone GPS: find spots, not set grade' : ''}` : ''}</span>
+                  <span className="row">
+                    <label><input type="checkbox" checked={smooth} onChange={(e) => setSmooth(e.target.checked)} /> Average</label>
+                    <label><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow</label>
+                    <button className="link" onClick={() => setStakeOn(false)}>Stop</button>
+                  </span>
+                </div>
               </div>
             );
           })()}
           <div className="br-stack">
+            {fieldOk && design && !stakeOn && <button className="primary field-go" onClick={() => { if (window.innerWidth < 820) setCollapsed(true); setStakeOn(true); }}>📍 Field mode</button>}
             <div className="unit-tog"><button className={unitSys === 'us' ? 'on' : ''} onClick={() => setUnitSys('us')}>Imperial</button><button className={unitSys === 'metric' ? 'on' : ''} onClick={() => setUnitSys('metric')}>Metric</button></div>
             {fieldOk && !busy && flownText && <div className="flown">Lidar flown <b>{flownText}</b> · {ds.lidar?.quality}</div>}
             {warn && warn.level !== 'ok' && <div className="flown warn-pill" title={warn.message}>{Number.isFinite(warn.years) ? `${warn.years.toFixed(1)} years old` : ds.source === 'global' ? 'Not lidar' : 'Date unknown'}</div>}
