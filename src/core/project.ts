@@ -1,5 +1,6 @@
 // Saving projects in the browser, and importing field boundaries (GeoJSON, KML, zipped shapefile).
 import type { UnitSystem } from './units';
+import { validSummary, type FieldSummary } from './farm';
 
 export type LonLat = [number, number];
 
@@ -16,6 +17,8 @@ export interface SavedProject {
   fixN: number;
   units: UnitSystem;
   stakeSpacing: number; // metres
+  /** Volumes and water results at save time, for the farm view. Older saves have none. */
+  summary?: FieldSummary;
 }
 
 // Storage key kept from the app's earlier name so projects saved before the rename still open.
@@ -38,7 +41,7 @@ export function validProject(x: unknown): SavedProject | null {
   if (q.balance !== 'section' && q.balance !== 'field') return null;
   if (q.slopeMode !== 'best' && q.slopeMode !== 'fixed') return null;
   if (q.units !== 'us' && q.units !== 'metric') return null;
-  return { ...q, savedAt: typeof q.savedAt === 'string' ? q.savedAt : '', source: q.source === 'live' ? 'live' : 'sample' };
+  return { ...q, savedAt: typeof q.savedAt === 'string' ? q.savedAt : '', source: q.source === 'live' ? 'live' : 'sample', summary: validSummary(q.summary) };
 }
 
 export function listProjects(store: Pick<Storage, 'getItem'> = localStorage): SavedProject[] {

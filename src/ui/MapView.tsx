@@ -106,7 +106,7 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   tileOutlets: Pt[];
   onTileMain: (l: Pt[]) => void;
   /** Move the map here (lat, lon); key changes trigger the move. */
-  goto: { lat: number; lon: number; z: number; key: number; bbox?: [number, number, number, number] } | null;
+  goto: { lat: number; lon: number; z: number; key: number; bbox?: [number, number, number, number]; pad?: { tl: [number, number]; br: [number, number] } } | null;
   /** Map-wide lidar: 0 = off. */
   lidarOpacity: number;
   lidarStyle: LidarStyle;
@@ -122,6 +122,10 @@ export interface MapViewProps extends Omit<RenderInput, 'shade'> {
   onMap?: (m: L.Map) => void;
   /** Extra text for the bottom readout (design, cut/fill) at a UTM point. */
   fieldInfo: (x: number, y: number) => string;
+  /** Farm view: every saved field outlined (lon/lat), coloured, labelled; hi = the one under the pointer in the table. */
+  farm?: { name: string; ring: [number, number][]; colour: string; label: string; hi: boolean }[];
+  onFarmPick?: (name: string) => void;
+  onFarmHover?: (name: string) => void;
 }
 
 /** Main colour by nominal size (inches). */
@@ -136,6 +140,7 @@ export function MapView(p: MapViewProps) {
   const overlay = useRef<L.GridLayer | null>(null);
   const vectors = useRef<L.LayerGroup | null>(null);
   const stakeLayer = useRef<L.LayerGroup | null>(null);
+  const farmLayer = useRef<L.LayerGroup | null>(null);
   const [hover, setHover] = useState('');
   const [pins, setPins] = useState<{ lat: number; lon: number; z: number }[]>([]);
   const lidar = useRef<L.GridLayer | null>(null);
@@ -215,6 +220,7 @@ export function MapView(p: MapViewProps) {
     live.current.onMap?.(m);
     vectors.current = L.layerGroup().addTo(m);
     stakeLayer.current = L.layerGroup().addTo(m);
+    farmLayer.current = L.layerGroup().addTo(m);
     map.current = m;
     // the map shrinks when the profile strip opens: keep Leaflet's size in step
     const ro = new ResizeObserver(() => m.invalidateSize({ pan: false }));
@@ -427,9 +433,28 @@ export function MapView(p: MapViewProps) {
     const q = p.goto, m = map.current;
     if (!q || !m) return;
     // a town or county comes with its outline box: fit that, so Ames opens on Ames and not on half the state
-    if (q.bbox) m.fitBounds(L.latLngBounds([q.bbox[0], q.bbox[2]], [q.bbox[1], q.bbox[3]]), { maxZoom: 17 });
+    if (q.bbox) m.fitBounds(L.latLngBounds([q.bbox[0], q.bbox[2]], [q.bbox[1], q.bbox[3]]), { maxZoom: 17, ...(q.pad ? { paddingTopLeft: q.pad.tl, paddingBottomRight: q.pad.br } : {}) });
     else m.setView([q.lat, q.lon], q.z);
   }, [p.goto?.key]);
+
+  // farm view: all saved fields. Clickable only while nothing is being drawn, so drawing over a saved field still works.
+  useEffect(() => {
+    const v = farmLayer.current!;
+    v.clearLayers();
+    const live_ = p.mode === 'none';
+    for (const f of p.farm ?? []) {
+      const poly = L.polygon(f.ring.map(([lon, lat]) => [lat, lon] as L.LatLngTuple), {
+        color: f.colour, weight: f.hi ? 4 : 2, opacity: 1, fillColor: f.colour, fillOpacity: f.hi ? 0.28 : 0.1,
+        interactive: live_, bubblingMouseEvents: false,
+      }).addTo(v);
+      poly.bindTooltip(`<b>${esc(f.name)}</b><br>${esc(f.label)}`, { permanent: true, direction: 'center', className: `farm-lbl${f.hi ? ' hi' : ''}`, interactive: false });
+      if (live_) {
+        poly.on('click', () => live.current.onFarmPick?.(f.name));
+        poly.on('mouseover', () => live.current.onFarmHover?.(f.name));
+        poly.on('mouseout', () => live.current.onFarmHover?.(''));
+      }
+    }
+  }, [p.farm, p.mode]);
 
   // vectors: boundary, section lines, draft line, survey points, pond labels
   useEffect(() => {
@@ -678,3 +703,5 @@ export async function suggest(q: string): Promise<Place[]> {
     }];
   });
 }
+
+const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
