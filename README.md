@@ -38,6 +38,7 @@ Node 20+ is fine. No accounts, keys or paid services.
 | Cut sheet | Stake grid at your spacing (100 ft default), rows A, B, C from north and columns from west, cut/fill shown on the map when zoomed in. PDF: summary page with KPIs and field map, section table (area, cut, fill, grades, reference height, max cut/fill), and the stake-by-stake C/F grid. Stake CSV with UTM and lat/lon |
 | Units | US (ft, yd³, ac) or metric (cm, m³, ha), everywhere including the PDF |
 | Projects | Save and reopen fields (boundary, sections, settings) in the browser |
+| Shareable job links | Cut / Fill > Share job link (or Projects) makes a link and QR code that opens the design straight in field mode on an operator's phone. The job (outline, sections, settings and the designer's planes) is packed after the `#`, so no server sees it; the phone pins the designer's grades and warns if its own lidar gives different volumes. The cut sheet PDF prints the same QR code. Opened jobs are also saved to the phone's Projects |
 | Error band on yardage | Monte Carlo: 24 runs add lidar-like error (RMSE from the quality level; 80% in correlated patches, 20% random), refit every section and rebalance, report the 5th to 95th percentile of cut |
 | Survey CSV import | `x,y,z`, `easting,northing,elevation` or `lat,lon,elev`, optional point id, metres or US feet. Compare with lidar (bias, RMSE) or build the surface from the points (IDW) |
 | Drainage | Priority-flood depression filling (Barnes et al. 2014), D8 flow directions, flow accumulation, ponding spots ranked by storage |

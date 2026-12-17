@@ -438,3 +438,11 @@ button.big{min-height:40px}
 .lbar .lbar-grip{height:18px;cursor:grab;touch-action:none;font-size:14px;color:#8a9592}
 .lbar .lbar-grip:active{cursor:grabbing}
 @media(max-width:820px){.lbar.moved{transform:none}}
+
+/* shareable job links */
+.share-dlg{position:fixed;inset:0;z-index:2000;background:#000a;display:grid;place-items:center;padding:16px}
+.share-box{width:min(420px,100%);max-height:calc(100% - 16px);overflow:auto;background:var(--panel);border:1px solid var(--line-2);border-radius:14px;padding:16px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px}
+.share-qr{width:min(260px,70vw);align-self:center;border-radius:6px}
+.share-url{max-width:none!important;width:100%;font-family:ui-monospace,monospace;font-size:12px!important}
+.so-job{display:flex;flex-direction:column;gap:3px;font-size:12px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid #ffffff22}
+.so-job .warn-text{font-size:11px;line-height:1.35}
