@@ -5,6 +5,7 @@ import { contours, contourLevels, Segment } from './core/contours';
 import { analyseDrainage, watersheds, applyEdits, EditKind, DI, DJ, fieldOutlets } from './core/drainage';
 import { Band, QL_RMSE } from './core/uncertainty';
 import { readDemFile, MAX_DEM_BYTES } from './core/demFile';
+import { runPointCloud } from './ui/runPointCloud';
 import { parseSurveyCsv, idwGrid, compareToGrid, templateFor, convexHull } from './core/survey';
 import { ageWarning, LidarInfo } from './core/lidarDate';
 import { loadElevation, SOURCE_LABEL, inConus, inUsOther } from './core/sources';
@@ -847,7 +848,10 @@ export default function App() {
     try {
       if (f.size > MAX_DEM_BYTES) { setMsg(`Could not read that file: it is over ${MAX_DEM_BYTES / 1073741824} GB; clip it to the field first.`); return; }
       setMsg(`Reading ${f.name}…`);
-      const r = await readDemFile(await f.arrayBuffer());
+      const cloud = /\.la[sz]$/i.test(f.name);
+      const r = cloud
+        ? await runPointCloud(await f.arrayBuffer(), (p) => setMsg(`Reading ${f.name}… ${Math.round(p * 100)}%`))
+        : await readDemFile(await f.arrayBuffer());
       const xy: Pt[] = [];
       const st = Math.max(1, Math.floor(Math.sqrt((r.g.w * r.g.h) / 40000)));
       for (let j = 0; j < r.g.h; j += st) for (let i = 0; i < r.g.w; i += st)
@@ -861,7 +865,7 @@ export default function App() {
       const sat = r.g.cell >= 10;
       setRmse(sat ? 2 : r.g.cell > 2 ? 0.3 : 0.05);
       setIntervalM(sat ? 0.3048 : r.g.cell > 2 ? 0.1524 : 0.06096); // lines closer than the data's error are noise
-      setMsg(`Loaded your elevation file: ${r.note}.${sat ? ' Cells this coarse mean a satellite DEM, good to about ±2 m: fine for a first look, not for pricing dirt.' : ''} The field outline is the file's edge; draw a new one inside it if you like.`);
+      setMsg(`Loaded your ${cloud ? 'point cloud' : 'elevation file'}: ${r.note}.${sat ? ' Cells this coarse mean a satellite DEM, good to about ±2 m: fine for a first look, not for pricing dirt.' : ''} The field outline is the file's edge; draw a new one inside it if you like.`);
     } catch (e) {
       setMsg(`Could not read that file: ${(e as Error).message}`);
     }
@@ -1216,7 +1220,7 @@ export default function App() {
                   <button className={mode === 'profile' ? 'on-out' : ''} onClick={() => { addingProfile.current = false; setProfileLine([]); setMode(mode === 'profile' ? 'none' : 'profile'); }}><span className="ti">⟋</span> Draw elevation profile</button>
                   <button className={mode === 'boundary' ? 'on-out' : ''} onClick={() => { setBoundary([]); setSectionLines([]); setMode('boundary'); setMsg(''); }}><span className="ti">⬚</span> Draw field area</button>
                   <label className="tool-file"><span className="ti">⇪</span> Import boundary<input type="file" accept=".kml,.geojson,.json,.zip" onChange={(e) => e.target.files?.[0] && onBoundaryFile(e.target.files[0])} /></label>
-                  <label className="tool-file" title="GeoTIFF DEM from a drone, survey or Bhuvan CartoDEM (WGS84 lat/lon or UTM)"><span className="ti">▦</span> Load elevation file<input type="file" accept=".tif,.tiff" aria-label="Load elevation file" onChange={(e) => e.target.files?.[0] && onDemFile(e.target.files[0])} /></label>
+                  <label className="tool-file" title="Drone or lidar point cloud (LAS, LAZ) or a GeoTIFF DEM from a drone, survey or Bhuvan CartoDEM"><span className="ti">▦</span> Load elevation file<input type="file" accept=".tif,.tiff,.las,.laz" aria-label="Load elevation file" onChange={(e) => e.target.files?.[0] && onDemFile(e.target.files[0])} /></label>
                   {!closed && mode !== 'boundary' && <button onClick={() => { const s = sampleDataset(); setDs(s.ds); setBoundary(s.boundary); setSectionLines([]); setMode('none'); }}><span className="ti">◫</span> Load sample field</button>}
                 </div>
               ))}
@@ -1414,8 +1418,8 @@ export default function App() {
               <label><input type="checkbox" checked={surveyFt} onChange={(e) => setSurveyFt(e.target.checked)} /> Values are in US feet</label>
               <label className="file">Compare with lidar <input type="file" accept=".csv,.txt" onChange={(e) => e.target.files?.[0] && onSurveyFile(e.target.files[0], false)} /></label>
               <label className="file">Use as the surface <input type="file" accept=".csv,.txt" onChange={(e) => e.target.files?.[0] && onSurveyFile(e.target.files[0], true)} /></label>
-              <p className="muted small"><b>Your own elevation file.</b> A GeoTIFF DEM from a drone, survey or Bhuvan CartoDEM, in WGS84 lat/lon or WGS84 UTM.</p>
-              <label className="file">Load elevation file (GeoTIFF) <input type="file" accept=".tif,.tiff" onChange={(e) => e.target.files?.[0] && onDemFile(e.target.files[0])} /></label>
+              <p className="muted small"><b>Your own elevation file.</b> A drone or lidar point cloud (LAS or LAZ: ground-classified points are used when present), or a GeoTIFF DEM from a drone, survey or Bhuvan CartoDEM in WGS84 lat/lon or UTM.</p>
+              <label className="file">Load elevation file (LAS, LAZ, GeoTIFF) <input type="file" accept=".tif,.tiff,.las,.laz" onChange={(e) => e.target.files?.[0] && onDemFile(e.target.files[0])} /></label>
               <button onClick={() => {
                 const s = sampleDataset(); let seed = 7; const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.06;
                 const rows = ['id,easting,northing,elevation'];
